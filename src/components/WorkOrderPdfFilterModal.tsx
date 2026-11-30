@@ -1,11 +1,16 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Calendar, Filter, Printer, Users, X, Loader2 } from 'lucide-react';
+import { Calendar, Filter, Printer, Users, X, Loader2, CheckSquare } from 'lucide-react';
 import { User, PLH_AREAS, UnitType } from '../types';
 import { StorageService } from '../services/storage';
 import { GoogleSheetsService } from '../services/googleSheets';
 import { formatJakartaDisplayDate, getJakartaDateString } from '../utils/dateHelper';
 import { getMondayOfWeek, getSundayOfWeek } from '../utils/masjidRolling';
-import { generateWorkOrderSummaryPdf, printHtmlAsPdf } from '../utils/pdfGenerator';
+import {
+  AdminPdfSectionKey,
+  generateAdminCustomReportPdf,
+  generateWorkOrderSummaryPdf,
+  printHtmlAsPdf,
+} from '../utils/pdfGenerator';
 
 export interface WorkOrderPdfFilterModalProps {
   isOpen: boolean;
@@ -23,9 +28,79 @@ export interface WorkOrderPdfFilterModalProps {
   initialEndDate?: string;
   initialPeriodType?: 'daily' | 'weekly' | 'monthly' | 'all';
   title?: string;
+  // Admin custom multi-section PDF support
+  enableSectionSelection?: boolean;
+  initialSections?: AdminPdfSectionKey[];
+  generatedByName?: string;
+  isKepalaUnit?: boolean;
 }
 
 const OB_UNITS: UnitType[] = ['TK', 'SD', 'SMP', 'Pelangi Direktorat', 'Ar Razi', 'Khaldun'];
+
+const DEFAULT_ADMIN_SECTIONS: AdminPdfSectionKey[] = [
+  'ringkasan_kpi',
+  'nilai_kordinator',
+  'work_order',
+  'job_bareng',
+];
+
+interface SectionOptionDef {
+  id: AdminPdfSectionKey;
+  label: string;
+  desc: string;
+  icon: string;
+}
+
+const ADMIN_SECTION_OPTIONS: SectionOptionDef[] = [
+  {
+    id: 'ringkasan_kpi',
+    label: 'Ringkasan Eksekutif & KPI',
+    desc: 'Persentase selesai, rata-rata skor tim, & total kegiatan',
+    icon: '📊',
+  },
+  {
+    id: 'nilai_kordinator',
+    label: 'Rata-rata Nilai Kordinator',
+    desc: 'Rekap nilai kordinator, kepala unit, akumulasi & predikat',
+    icon: '⭐',
+  },
+  {
+    id: 'sop_kriteria',
+    label: 'Rata-rata Kriteria SOP',
+    desc: 'Skor 15 Standar Kebersihan OB & 4 Kriteria PLH',
+    icon: '📋',
+  },
+  {
+    id: 'work_order',
+    label: 'Work Order Tugas',
+    desc: 'Realisasi harian/mingguan/bulanan + link foto Drive',
+    icon: '📝',
+  },
+  {
+    id: 'job_bareng',
+    label: 'Job Bareng & Insidental',
+    desc: 'Daftar tugas tim, partisipasi & petugas selesai',
+    icon: '🤝',
+  },
+  {
+    id: 'inspeksi_silang',
+    label: 'Inspeksi Silang (Peer)',
+    desc: 'Hasil pengecekan silang, status temuan & catatan',
+    icon: '🔍',
+  },
+  {
+    id: 'dinas_luar',
+    label: 'Rekap Dinas Luar',
+    desc: 'Pengajuan, tujuan dinas & status persetujuan',
+    icon: '✈️',
+  },
+  {
+    id: 'pohon_plh',
+    label: 'Monitoring Pohon (PLH)',
+    desc: 'Status tahapan pohon & penanganan Divisi PLH',
+    icon: '🌳',
+  },
+];
 
 function getMonthBounds(startYm: string, endYm: string): { start: string; end: string } {
   const safeStart = startYm || getJakartaDateString().substring(0, 7);
@@ -67,6 +142,10 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
   initialEndDate,
   initialPeriodType = 'daily',
   title = 'REKAP REALISASI WORK ORDER TUGAS',
+  enableSectionSelection = false,
+  initialSections,
+  generatedByName,
+  isKepalaUnit = false,
 }) => {
   const todayStr = getJakartaDateString();
   const currentMonthStr = todayStr.substring(0, 7);
@@ -86,6 +165,9 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
     if (initialStaffName && initialStaffName !== 'Semua') return [initialStaffName];
     return [];
   });
+  const [selectedSections, setSelectedSections] = useState<AdminPdfSectionKey[]>(
+    () => initialSections || DEFAULT_ADMIN_SECTIONS
+  );
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
 
   // Reset modal fields cleanly each time it opens
@@ -118,6 +200,9 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
     } else {
       setSelectedStaffNames([]);
     }
+    setSelectedSections(
+      initialSections && initialSections.length > 0 ? initialSections : DEFAULT_ADMIN_SECTIONS
+    );
   }, [
     isOpen,
     initialPeriodType,
@@ -130,15 +215,40 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
     initialStatus,
     initialStaffName,
     lockedStaffUser,
+    initialSections,
     todayStr,
     currentMonthStr,
   ]);
 
+  const effectiveDivision = lockedDivision || division;
+
   const unitOptions = useMemo(() => {
-    if (division === 'OB') return OB_UNITS;
-    if (division === 'PLH') return PLH_AREAS;
+    if (effectiveDivision === 'OB') return OB_UNITS;
+    if (effectiveDivision === 'PLH') return PLH_AREAS;
     return [...OB_UNITS, ...PLH_AREAS];
-  }, [division]);
+  }, [effectiveDivision]);
+
+  const availableSections = useMemo(() => {
+    return ADMIN_SECTION_OPTIONS.filter((sec) => {
+      if (sec.id === 'pohon_plh' && (effectiveDivision === 'OB' || isKepalaUnit)) {
+        return false;
+      }
+      return true;
+    });
+  }, [effectiveDivision, isKepalaUnit]);
+
+  const sectionCounts = useMemo(() => {
+    if (!isOpen || !enableSectionSelection) return {} as Partial<Record<AdminPdfSectionKey, number>>;
+    return {
+      nilai_kordinator: StorageService.getWeeklyScores().length,
+      sop_kriteria: StorageService.getWeeklyScores().length,
+      work_order: StorageService.getTaskLogs().length,
+      job_bareng: StorageService.getJobBareng().length,
+      inspeksi_silang: StorageService.getPeerInspections().length,
+      dinas_luar: StorageService.getDinasRequests().length,
+      pohon_plh: StorageService.getTreeWorkOrders().length,
+    } as Partial<Record<AdminPdfSectionKey, number>>;
+  }, [isOpen, enableSectionSelection]);
 
   const eligibleStaff = useMemo(() => {
     if (lockedStaffUser) return [lockedStaffUser];
@@ -146,7 +256,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
       .filter((u) => {
         if (u.role === 'admin' || u.role === 'kepala_unit') return false;
         if (u.status !== 'Aktif') return false;
-        if (division !== 'Semua' && (u.division || 'OB') !== division) return false;
+        if (effectiveDivision !== 'Semua' && (u.division || 'OB') !== effectiveDivision) return false;
         if (unitFilter && unitFilter !== 'Semua') {
           const uUnit = (u.unit || '').trim();
           const uArea = (u.assignedArea || '').trim();
@@ -157,7 +267,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         return true;
       })
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [allUsers, division, unitFilter, lockedStaffUser]);
+  }, [allUsers, effectiveDivision, unitFilter, lockedStaffUser]);
 
   if (!isOpen) return null;
 
@@ -190,8 +300,33 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
     return 'Semua Waktu (Keseluruhan Riwayat Tersimpan)';
   })();
 
+  const toggleSection = (secId: AdminPdfSectionKey) => {
+    setSelectedSections((prev) =>
+      prev.includes(secId) ? prev.filter((s) => s !== secId) : [...prev, secId]
+    );
+  };
+
+  const applyPreset = (
+    sections: AdminPdfSectionKey[],
+    suggestedPeriod?: 'daily' | 'weekly' | 'monthly' | 'all'
+  ) => {
+    const filtered = sections.filter(
+      (s) => !(s === 'pohon_plh' && (effectiveDivision === 'OB' || isKepalaUnit))
+    );
+    setSelectedSections(filtered);
+    if (suggestedPeriod) {
+      setPeriodType(suggestedPeriod);
+    }
+  };
+
+  const showEvalPeriodHint =
+    enableSectionSelection &&
+    periodType === 'daily' &&
+    (selectedSections.includes('nilai_kordinator') || selectedSections.includes('sop_kriteria'));
+
   const handleDownload = async () => {
     if (isGenerating) return;
+    if (enableSectionSelection && selectedSections.length === 0) return;
 
     let effectiveStart = '';
     let effectiveEnd = '';
@@ -233,7 +368,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
       }
     }
 
-    const latestLogs = needsFullHistory ? StorageService.getTaskLogs() : StorageService.getTaskLogs();
+    const latestLogs = StorageService.getTaskLogs();
     const targetLogs = lockedStaffUser
       ? latestLogs.filter(
           (l) =>
@@ -247,29 +382,6 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
     const latestJobBareng = StorageService.getJobBareng();
     const latestUsers = lockedStaffUser ? [lockedStaffUser] : StorageService.getUsers();
 
-    const html = generateWorkOrderSummaryPdf(
-      targetLogs,
-      latestMasterTasks,
-      latestJobBareng,
-      latestUsers,
-      {
-        division: lockedDivision || division,
-        periodType,
-        periodLabel: periodType === 'all' ? undefined : previewPeriodText,
-        startDate: effectiveStart,
-        endDate: effectiveEnd,
-        unitFilter: lockedUnit || unitFilter,
-        statusFilter,
-        staffName: lockedStaffUser
-          ? lockedStaffUser.name
-          : selectedStaffNames.length === 1
-          ? selectedStaffNames[0]
-          : undefined,
-        staffNames: !lockedStaffUser && selectedStaffNames.length > 0 ? selectedStaffNames : undefined,
-        title,
-      }
-    );
-
     const filePeriod =
       periodType === 'daily'
         ? `Harian_${effectiveStart}`
@@ -279,7 +391,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         ? `Bulanan_${startMonth}${endMonth !== startMonth ? `_sd_${endMonth}` : ''}`
         : 'Semua_Waktu';
 
-    const divSlug = (lockedDivision || division) === 'OB' ? 'OB_OG' : lockedDivision || division;
+    const divSlug = effectiveDivision === 'OB' ? 'OB_OG' : effectiveDivision;
     const staffSlug = lockedStaffUser
       ? `_${lockedStaffUser.name.replace(/\s+/g, '_')}`
       : selectedStaffNames.length === 1
@@ -287,6 +399,68 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
       : selectedStaffNames.length > 1
       ? `_${selectedStaffNames.length}_Staf`
       : '';
+
+    const staffNameArg = lockedStaffUser
+      ? lockedStaffUser.name
+      : selectedStaffNames.length === 1
+      ? selectedStaffNames[0]
+      : undefined;
+    const staffNamesArg =
+      !lockedStaffUser && selectedStaffNames.length > 0 ? selectedStaffNames : undefined;
+
+    if (enableSectionSelection) {
+      const html = generateAdminCustomReportPdf({
+        sections: selectedSections,
+        division: effectiveDivision,
+        periodType,
+        periodLabel: periodType === 'all' ? undefined : previewPeriodText,
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        unitFilter: lockedUnit || unitFilter,
+        statusFilter,
+        staffName: staffNameArg,
+        staffNames: staffNamesArg,
+        taskLogs: targetLogs,
+        masterTasks: latestMasterTasks,
+        jobBarengList: latestJobBareng,
+        weeklyScores: StorageService.getWeeklyScores(),
+        peerInspections: StorageService.getPeerInspections(),
+        dinasRequests: StorageService.getDinasRequests(),
+        treeWorkOrders: StorageService.getTreeWorkOrders(),
+        users: latestUsers,
+        generatedByName,
+      });
+
+      const sectionSlug =
+        selectedSections.length === 1
+          ? selectedSections[0]
+          : selectedSections.every((s) => s === 'ringkasan_kpi' || s === 'nilai_kordinator' || s === 'sop_kriteria')
+          ? 'Nilai_Kordinator'
+          : 'Laporan_Admin';
+
+      printHtmlAsPdf(html, `${sectionSlug}_${divSlug}_${filePeriod}${staffSlug}`);
+      onClose();
+      return;
+    }
+
+    const html = generateWorkOrderSummaryPdf(
+      targetLogs,
+      latestMasterTasks,
+      latestJobBareng,
+      latestUsers,
+      {
+        division: effectiveDivision,
+        periodType,
+        periodLabel: periodType === 'all' ? undefined : previewPeriodText,
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        unitFilter: lockedUnit || unitFilter,
+        statusFilter,
+        staffName: staffNameArg,
+        staffNames: staffNamesArg,
+        title,
+      }
+    );
 
     printHtmlAsPdf(html, `Rekap_WorkOrder_${divSlug}_${filePeriod}${staffSlug}`);
     onClose();
@@ -303,10 +477,14 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
             </div>
             <div>
               <h3 className="font-extrabold text-slate-900 text-sm sm:text-base">
-                Filter & Unduh PDF Work Order
+                {enableSectionSelection
+                  ? 'Pilih Isi Laporan & Unduh PDF Admin'
+                  : 'Filter & Unduh PDF Work Order'}
               </h3>
               <p className="text-[11px] text-slate-500">
-                Pilih rentang periode (Harian, Mingguan, Bulanan, Semua) & filter laporan sebelum dicetak
+                {enableSectionSelection
+                  ? 'Pilih bagian data (Work Order, Job Bareng, Rata-rata Nilai Kordinator, dll) lalu atur periode cetak'
+                  : 'Pilih rentang periode (Harian, Mingguan, Bulanan, Semua) & filter laporan sebelum dicetak'}
               </p>
             </div>
           </div>
@@ -320,12 +498,146 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         </div>
 
         <div className="mt-4 space-y-4 text-xs text-slate-700">
-          {/* 1. Filter Siklus Periode */}
+          {/* 0. Pilih Konten / Isi Laporan PDF (Khusus Mode Admin) */}
+          {enableSectionSelection && (
+            <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-2xl space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <label className="block text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
+                  <CheckSquare className="w-4 h-4 text-indigo-700" />
+                  <span>1. Pilih Data / Konten yang Ingin Dicetak di PDF:</span>
+                </label>
+                <span className="text-[10px] font-bold text-indigo-900 bg-indigo-100 px-2.5 py-0.5 rounded-full border border-indigo-300">
+                  {selectedSections.length} Bagian Dipilih
+                </span>
+              </div>
+
+              {/* Preset Paket Cepat */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] text-slate-500 font-bold mr-0.5">Paket Cepat:</span>
+                <button
+                  type="button"
+                  onClick={() => applyPreset(['ringkasan_kpi', 'nilai_kordinator', 'sop_kriteria'], periodType === 'daily' ? 'monthly' : undefined)}
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-indigo-700 hover:bg-indigo-800 text-white transition cursor-pointer shadow-2xs"
+                >
+                  ⭐ Rata-rata Nilai Kordinator
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyPreset(['work_order'])}
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white transition cursor-pointer shadow-2xs"
+                >
+                  📝 Work Order Saja
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyPreset(['job_bareng'], periodType === 'daily' ? 'monthly' : undefined)}
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-600 hover:bg-amber-700 text-white transition cursor-pointer shadow-2xs"
+                >
+                  🤝 Job Bareng Saja
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPreset([
+                      'ringkasan_kpi',
+                      'nilai_kordinator',
+                      'sop_kriteria',
+                      'work_order',
+                      'job_bareng',
+                      'inspeksi_silang',
+                      'dinas_luar',
+                      'pohon_plh',
+                    ])
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 transition cursor-pointer"
+                >
+                  ☑️ Semua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSections([])}
+                  className="px-2 py-1 rounded-lg text-[10.5px] font-bold bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 transition cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              </div>
+
+              {/* Checklist Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {availableSections.map((sec) => {
+                  const isChecked = selectedSections.includes(sec.id);
+                  const countVal = sectionCounts[sec.id];
+                  return (
+                    <label
+                      key={sec.id}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition cursor-pointer ${
+                        isChecked
+                          ? 'bg-white border-indigo-500 ring-1 ring-indigo-500/30 shadow-2xs'
+                          : 'bg-white/70 border-indigo-200/80 hover:bg-white'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSection(sec.id)}
+                        className="w-4 h-4 mt-0.5 text-indigo-600 rounded-sm focus:ring-indigo-500 border-slate-300 cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-extrabold text-[11px] text-slate-900">
+                            {sec.icon} {sec.label}
+                          </span>
+                          {typeof countVal === 'number' && (
+                            <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+                              {countVal}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-slate-500 leading-snug mt-0.5">{sec.desc}</p>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {selectedSections.length === 0 && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
+                  ⚠️ Pilih minimal 1 konten laporan di atas sebelum mengunduh PDF.
+                </div>
+              )}
+
+              {showEvalPeriodHint && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[10.5px] flex items-center justify-between gap-2 flex-wrap">
+                  <span>
+                    💡 Penilaian Kordinator direkap mingguan tiap hari Sabtu. Mode saat ini masih <strong>Harian</strong>.
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPeriodType('monthly')}
+                      className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[10px] cursor-pointer"
+                    >
+                      Ganti ke Bulanan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPeriodType('all')}
+                      className="px-2 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px] cursor-pointer"
+                    >
+                      Semua Waktu
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 1/2. Filter Siklus Periode */}
           <div className="p-3.5 bg-sky-50/70 border border-sky-200 rounded-2xl space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <label className="block text-xs font-extrabold text-sky-950 flex items-center gap-1.5">
                 <Calendar className="w-4 h-4 text-sky-700" />
-                <span>1. Pilih Mode Periode Download PDF:</span>
+                <span>{enableSectionSelection ? '2.' : '1.'} Pilih Mode Periode Download PDF:</span>
               </label>
               <div className="inline-flex flex-wrap rounded-xl border border-sky-300 p-0.5 bg-sky-100/70 gap-0.5">
                 {(
@@ -545,16 +857,16 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
             {/* Sub-panel Semua Waktu */}
             {periodType === 'all' && (
               <div className="p-3 bg-white rounded-xl border border-sky-200 text-[11px] text-slate-600">
-                🌐 Dokumen PDF akan menarik seluruh riwayat work order dari awal pencatatan di Google Sheets hingga hari ini.
+                🌐 Dokumen PDF akan menarik seluruh riwayat laporan dari awal pencatatan di Google Sheets hingga hari ini.
               </div>
             )}
           </div>
 
-          {/* 2. Filter Divisi, Unit & Status */}
+          {/* Filter Divisi, Unit & Status */}
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
             <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
               <Filter className="w-4 h-4 text-slate-600" />
-              <span>2. Filter Cakupan Data Laporan:</span>
+              <span>{enableSectionSelection ? '3.' : '2.'} Filter Cakupan Data Laporan:</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -585,7 +897,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
               {/* Unit / Area */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  {division === 'PLH' ? 'Area PLH:' : 'Unit / Gedung:'}
+                  {effectiveDivision === 'PLH' ? 'Area PLH:' : 'Unit / Gedung:'}
                 </label>
                 {lockedUnit ? (
                   <div className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 font-bold text-slate-700 truncate">
@@ -610,31 +922,37 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                 )}
               </div>
 
-              {/* Status */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Status Tugas:</label>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800"
-                >
-                  <option value="Semua">Semua Status</option>
-                  <option value="Selesai">Selesai (Tepat Waktu)</option>
-                  <option value="Terlambat">Terlambat</option>
-                  <option value="Tidak Dikerjakan">Tidak Dikerjakan</option>
-                  <option value="Dinas Luar">Dinas Luar</option>
-                </select>
-              </div>
+              {/* Status Work Order */}
+              {(!enableSectionSelection || selectedSections.includes('work_order')) && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Status Work Order:
+                  </label>
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800"
+                  >
+                    <option value="Semua">Semua Status</option>
+                    <option value="Selesai">Selesai (Tepat Waktu)</option>
+                    <option value="Terlambat">Terlambat</option>
+                    <option value="Tidak Dikerjakan">Tidak Dikerjakan</option>
+                    <option value="Dinas Luar">Dinas Luar</option>
+                  </select>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* 3. Pilih Petugas (Multi-select jika Admin/Kordinator) */}
+          {/* Pilih Petugas (Multi-select jika Admin/Kordinator) */}
           {!lockedStaffUser && eligibleStaff.length > 0 && (
             <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2.5">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <label className="block text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
                   <Users className="w-4 h-4 text-emerald-700" />
-                  <span>3. Pilih Petugas Pelaksana (Opsional — Bisa Lebih dari 1):</span>
+                  <span>
+                    {enableSectionSelection ? '4.' : '3.'} Pilih Petugas Pelaksana (Opsional — Bisa Lebih dari 1):
+                  </span>
                 </label>
                 <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
                   {selectedStaffNames.length === 0
@@ -699,6 +1017,18 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
 
           {/* Ringkasan Pilihan */}
           <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-1">
+            {enableSectionSelection && (
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Konten PDF:</span>
+                <strong className="text-indigo-800 text-right truncate max-w-[320px]">
+                  {selectedSections.length === 0
+                    ? 'Belum ada dipilih'
+                    : selectedSections
+                        .map((s) => ADMIN_SECTION_OPTIONS.find((opt) => opt.id === s)?.label || s)
+                        .join(', ')}
+                </strong>
+              </div>
+            )}
             <div className="flex items-center justify-between text-slate-600">
               <span>Periode Cetak:</span>
               <strong className="text-sky-700 text-right">{previewPeriodText}</strong>
@@ -706,7 +1036,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
             <div className="flex items-center justify-between text-slate-600">
               <span>Divisi & Unit/Area:</span>
               <strong className="text-slate-900">
-                {lockedDivision || division} • {lockedUnit || unitFilter}
+                {effectiveDivision} • {lockedUnit || unitFilter}
               </strong>
             </div>
             <div className="flex items-center justify-between text-slate-600">
@@ -733,9 +1063,9 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
           </button>
           <button
             type="button"
-            disabled={isGenerating}
+            disabled={isGenerating || (enableSectionSelection && selectedSections.length === 0)}
             onClick={handleDownload}
-            className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white cursor-pointer shadow-sm flex items-center gap-2"
+            className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white cursor-pointer shadow-sm flex items-center gap-2"
           >
             {isGenerating ? (
               <>

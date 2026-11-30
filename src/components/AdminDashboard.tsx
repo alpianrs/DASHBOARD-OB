@@ -84,7 +84,7 @@ import { MasjidRollingCard } from './MasjidRollingCard';
 import { TreeWorkOrderView } from './TreeWorkOrderView';
 import { InitiativeDiagramSection } from './InitiativeDiagramSection';
 import { WorkOrderPdfFilterModal } from './WorkOrderPdfFilterModal';
-import { generateJobBarengPdf, printHtmlAsPdf } from '../utils/pdfGenerator';
+import { AdminPdfSectionKey, generateJobBarengPdf, printHtmlAsPdf } from '../utils/pdfGenerator';
 import {
   formatGoogleDriveImageUrl,
   getGoogleDriveViewLink,
@@ -180,6 +180,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('Semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showWoPdfModal, setShowWoPdfModal] = useState<boolean>(false);
+  const [pdfInitialSections, setPdfInitialSections] = useState<AdminPdfSectionKey[] | undefined>(undefined);
+  const [pdfInitialPeriodOverride, setPdfInitialPeriodOverride] = useState<'daily' | 'weekly' | 'monthly' | 'all' | undefined>(undefined);
+
+  const openAdminPdfModal = (
+    sections?: AdminPdfSectionKey[],
+    periodOverride?: 'daily' | 'weekly' | 'monthly' | 'all'
+  ) => {
+    setPdfInitialSections(sections);
+    setPdfInitialPeriodOverride(periodOverride);
+    setShowWoPdfModal(true);
+  };
   const [rekapVisibleCount, setRekapVisibleCount] = useState<number>(50);
   const [evalVisibleCount, setEvalVisibleCount] = useState<number>(25);
   const [jobBarengVisibleCount, setJobBarengVisibleCount] = useState<number>(20);
@@ -1374,6 +1385,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* Sync Status Button & Export */}
         <div className="flex items-center gap-2 flex-wrap">
           <button
+            type="button"
+            onClick={() => openAdminPdfModal()}
+            className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+            title="Pilih bagian laporan PDF (Work Order, Job Bareng, Rata-rata Nilai Kordinator, dll)"
+          >
+            <Printer className="w-3.5 h-3.5 text-emerald-200" />
+            <span>Pilih & Unduh PDF</span>
+          </button>
+          <button
             onClick={exportToCSV}
             className="px-3.5 py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer border border-slate-200"
           >
@@ -1751,15 +1771,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
             </div>
 
-            {/* Action Download PDF Work Order SPK */}
+            {/* Action Download PDF Kustom Admin */}
             <button
               type="button"
-              onClick={() => setShowWoPdfModal(true)}
+              onClick={() => openAdminPdfModal()}
               className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs text-xs whitespace-nowrap"
-              title="Pilih filter Harian, Mingguan, atau Bulanan sebelum mengunduh PDF Work Order"
+              title="Pilih isi laporan (Work Order, Job Bareng, Nilai Kordinator, dll) & periode sebelum mengunduh PDF"
             >
               <Printer className="w-3.5 h-3.5 text-emerald-400" />
-              <span>📄 Cetak PDF Work Order</span>
+              <span>📄 Pilih & Cetak PDF</span>
             </button>
           </div>
         </div>
@@ -2592,13 +2612,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 lengkap dengan rekap keaktifan, persentase kehadiran, dan akumulasi poin kinerja.
               </p>
             </div>
-            <button
-              onClick={() => setIsCreatingJob(true)}
-              className="px-4 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-xl font-bold text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>+ Buat Job Bareng Baru</span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <button
+                type="button"
+                onClick={() => openAdminPdfModal(['job_bareng'], 'monthly')}
+                className="px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                title="Unduh rekap PDF seluruh Job Bareng & Tugas Insidental"
+              >
+                <Printer className="w-4 h-4 text-emerald-400" />
+                <span>Unduh Rekap PDF</span>
+              </button>
+              <button
+                onClick={() => setIsCreatingJob(true)}
+                className="px-4 py-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-xl font-bold text-xs shadow-md transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>+ Buat Job Bareng Baru</span>
+              </button>
+            </div>
           </div>
 
           {/* Division Filter for Job Bareng */}
@@ -3211,9 +3242,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Daftar nilai gabungan Kepala Unit dan Kordinator OB yang tersimpan di sistem & database Google Sheet.
                 </p>
               </div>
-              <span className="px-3 py-1 bg-indigo-50 text-indigo-900 border border-indigo-200 font-bold rounded-xl text-xs">
-                {evalWeeklyScoresList.length} Data Tercatat
-              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openAdminPdfModal(['ringkasan_kpi', 'nilai_kordinator', 'sop_kriteria'], 'monthly')
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                  title="Unduh PDF Rata-rata Nilai Kordinator, Kepala Unit & Akumulasi"
+                >
+                  <Printer className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Unduh PDF Nilai Kordinator</span>
+                </button>
+                <span className="px-3 py-1 bg-indigo-50 text-indigo-900 border border-indigo-200 font-bold rounded-xl text-xs">
+                  {evalWeeklyScoresList.length} Data Tercatat
+                </span>
+              </div>
             </div>
 
             <div className="space-y-3">
@@ -5341,7 +5385,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* Modal Filter Unduh PDF Work Order (Harian / Mingguan / Bulanan / Semua Waktu) */}
+      {/* Modal Filter Unduh PDF Admin Terpadu (Pilih Konten & Periode Harian / Mingguan / Bulanan / Semua Waktu) */}
       <WorkOrderPdfFilterModal
         isOpen={showWoPdfModal}
         onClose={() => setShowWoPdfModal(false)}
@@ -5356,7 +5400,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         initialStartDate={startDate}
         initialEndDate={endDate}
         initialPeriodType={
-          dateFilterMode === 'all'
+          pdfInitialPeriodOverride
+            ? pdfInitialPeriodOverride
+            : dateFilterMode === 'all'
             ? 'all'
             : dateFilterMode === 'month'
             ? 'monthly'
@@ -5364,6 +5410,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? 'weekly'
             : 'daily'
         }
+        enableSectionSelection={true}
+        initialSections={pdfInitialSections}
+        generatedByName={activeUser.name}
+        isKepalaUnit={isKepalaUnit}
       />
     </div>
   );

@@ -1,8 +1,32 @@
-import { TreeWorkOrder, TreeInspectionRecord, JobBareng, DivisionType, DEFAULT_PLH_AREA_STAFF, TaskLog, MasterTask, User } from '../types';
+import {
+  TreeWorkOrder,
+  TreeInspectionRecord,
+  JobBareng,
+  DivisionType,
+  DEFAULT_PLH_AREA_STAFF,
+  TaskLog,
+  MasterTask,
+  User,
+  WeeklyScore,
+  PeerInspection,
+  DinasRequest,
+  EVALUATION_CATEGORIES,
+  PLH_EVALUATION_CATEGORIES,
+} from '../types';
 import { formatJakartaDisplayDate, getJakartaDateString, normalizeDateString } from './dateHelper';
 import { getMondayOfWeek } from './masjidRolling';
 import { formatGoogleDriveImageUrl, getGoogleDriveViewLink, extractGoogleDriveFileId } from './driveHelper';
 import { isTaskAssignedToUser } from '../services/storage';
+
+const escapeHtml = (val?: string | number | null): string => {
+  if (val === undefined || val === null) return '';
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+};
 
 /**
  * Utility Sanitasi Nama Staf PLH Resmi (mencegah munculnya nama dummy / demo akun)
@@ -1357,27 +1381,58 @@ export interface WorkOrderSummaryPdfOptions {
   title?: string;
 }
 
-/**
- * 4. Unduh / Cetak Rekapitulasi Work Order Tugas Harian Resmi untuk Seluruh OB & PLH
- * Mendukung filter harian, mingguan, bulanan, semua waktu, divisi (OB / PLH / Semua), multi-petugas, status, dan menampilkan bukti foto live pengerjaan
- */
-export const generateWorkOrderSummaryPdf = (
+export type AdminPdfSectionKey =
+  | 'ringkasan_kpi'
+  | 'nilai_kordinator'
+  | 'sop_kriteria'
+  | 'work_order'
+  | 'job_bareng'
+  | 'inspeksi_silang'
+  | 'dinas_luar'
+  | 'pohon_plh';
+
+export interface ComprehensiveAdminPdfOptions extends WorkOrderSummaryPdfOptions {
+  sections: AdminPdfSectionKey[];
+  taskLogs: TaskLog[];
+  masterTasks: MasterTask[];
+  jobBarengList: JobBareng[];
+  weeklyScores: WeeklyScore[];
+  peerInspections?: PeerInspection[];
+  dinasRequests?: DinasRequest[];
+  treeWorkOrders?: TreeWorkOrder[];
+  users: User[];
+  generatedByName?: string;
+}
+
+interface WorkOrderReportItem {
+  id: string;
+  date: string;
+  timestamp?: string;
+  timingType?: string;
+  division: string;
+  unit: string;
+  area?: string;
+  taskTitle: string;
+  category: string;
+  userName: string;
+  userRole?: string;
+  status: string;
+  isLate?: boolean;
+  lateReason?: string;
+  photoUrl?: string;
+  notes?: string;
+  kordinatorScore?: number;
+  kordinatorNotes?: string;
+  isDone: boolean;
+}
+
+function buildWorkOrderReportData(
   taskLogs: TaskLog[],
   masterTasks: MasterTask[],
-  jobBarengList: JobBareng[],
   users: User[],
   options?: WorkOrderSummaryPdfOptions
-): string => {
+) {
   const division = options?.division || 'Semua';
-  const divisionText =
-    division === 'OB'
-      ? 'OB & OG (OFFICE BOY & OFFICE GIRL)'
-      : division === 'PLH'
-      ? 'PLH (PEMELIHARAAN LINGKUNGAN HIDUP)'
-      : 'SELURUH DIVISI FM (OB & OG & PLH)';
-
-  const docNumber = `SPK-WO-${division === 'OB' ? 'OB-OG' : division.toUpperCase()}-${getJakartaDateString().replace(/-/g, '')}`;
-
   const startDate = options?.startDate;
   const endDate = options?.endDate;
   const unitFilter = options?.unitFilter && options.unitFilter !== 'Semua' ? options.unitFilter : null;
@@ -1396,7 +1451,6 @@ export const generateWorkOrderSummaryPdf = (
     return targets.some((t) => candidates.some((c) => c === t || c.includes(t) || t.includes(c)));
   };
 
-  // 1. Tentukan rentang tanggal (mendukung "Semua Waktu", bulan sebelumnya, rentang kustom, atau hari ini)
   const today = getJakartaDateString();
   const isAllTime = !startDate && !endDate;
   const getLogDate = (l: TaskLog): string =>
@@ -1460,16 +1514,14 @@ export const generateWorkOrderSummaryPdf = (
   }
   const datesInRange = Array.from(dateSet).sort();
 
-  // 2. Tentukan target staf pelaksana
   let targetUsers = (users || []).filter((u) => {
-    if (u.role === 'admin') return false;
+    if (u.role === 'admin' || u.role === 'kepala_unit') return false;
     if (division !== 'Semua' && u.division && u.division !== division) return false;
     if (!matchesStaffQuery(u.name, u.username, u.id)) return false;
-    if (unitFilter && u.unit !== unitFilter && u.unit !== 'Semua Unit') return false;
+    if (unitFilter && u.unit !== unitFilter && u.assignedArea !== unitFilter && u.unit !== 'Semua Unit') return false;
     return true;
   });
 
-  // Jika daftar targetUsers kosong (misal data ditarik dari sheet / nama di taskLog), ekstrak dari taskLogs
   if (targetUsers.length === 0) {
     let userNames = Array.from(new Set(taskLogs.map((l) => l.userName).filter(Boolean)));
     if (staffNamesList || staffFilter) {
@@ -1489,48 +1541,22 @@ export const generateWorkOrderSummaryPdf = (
     });
   }
 
-  // 3. Bangun daftar komprehensif: Beban Kerja Riil (Expected Master Tasks) vs Log yang Diserahkan
-  interface WorkOrderItem {
-    id: string;
-    date: string;
-    timestamp?: string;
-    timingType?: string;
-    division: string;
-    unit: string;
-    area?: string;
-    taskTitle: string;
-    category: string;
-    userName: string;
-    userRole?: string;
-    status: string;
-    isLate?: boolean;
-    lateReason?: string;
-    photoUrl?: string;
-    notes?: string;
-    kordinatorScore?: number;
-    kordinatorNotes?: string;
-    isDone: boolean;
-  }
-
-  const items: WorkOrderItem[] = [];
+  const items: WorkOrderReportItem[] = [];
   const processedLogIds = new Set<string>();
 
   targetUsers.forEach((user) => {
     datesInRange.forEach((d) => {
-      // Dapatkan tugas master yang aktif dan ditugaskan ke user ini
       let assignedMasterTasks = (masterTasks || []).filter(
-        (t) => (t.isActive !== false) && isTaskAssignedToUser(t, user)
+        (t) => t.isActive !== false && isTaskAssignedToUser(t, user)
       );
 
-      // Fallback komprehensif: jika belum ada tugas spesifik yang cocok, pastikan seluruh tugas master aktif di divisi ini diperiksa
       if (assignedMasterTasks.length === 0) {
         assignedMasterTasks = (masterTasks || []).filter(
-          (t) => (t.isActive !== false) && (t.division || 'OB') === (user.division || 'OB')
+          (t) => t.isActive !== false && (t.division || 'OB') === (user.division || 'OB')
         );
       }
 
       assignedMasterTasks.forEach((mTask) => {
-        // Cari apakah ada log tugas yang diserahkan untuk user & tanggal ini
         const matchLog = taskLogs.find((l) => {
           if (processedLogIds.has(l.id)) return false;
           const isUserMatch =
@@ -1584,7 +1610,6 @@ export const generateWorkOrderSummaryPdf = (
             isDone,
           });
         } else {
-          // TUGAS TIDAK DIKERJAKAN! (Sesuai komplain user: pre-readiness atau clock-out yang diabaikan petugas)
           items.push({
             id: `notdone-${user.id}-${mTask.id}-${d}`,
             date: d,
@@ -1607,7 +1632,6 @@ export const generateWorkOrderSummaryPdf = (
         }
       });
 
-      // Tambahkan juga log insidental / tugas tambahan yang tidak ada di master task
       const extraLogs = taskLogs.filter((l) => {
         if (processedLogIds.has(l.id)) return false;
         const isUserMatch =
@@ -1656,7 +1680,6 @@ export const generateWorkOrderSummaryPdf = (
     });
   });
 
-  // Tangkap log historis yang cocok filter namun belum tercakup di daftar targetUsers (misal petugas lama / perubahan nama)
   taskLogs.forEach((l) => {
     if (processedLogIds.has(l.id)) return;
     if (!matchesScopeFilters(l)) return;
@@ -1691,7 +1714,6 @@ export const generateWorkOrderSummaryPdf = (
     });
   });
 
-  // Fallback jika tidak ada master task cocok (misal filter khusus atau data murni log)
   if (items.length === 0) {
     taskLogs.forEach((l) => {
       if (!matchesScopeFilters(l)) return;
@@ -1721,7 +1743,6 @@ export const generateWorkOrderSummaryPdf = (
     });
   }
 
-  // Filter berdasarkan status jika diminta
   let displayedItems = items;
   if (statusFilter) {
     if (statusFilter === 'Tidak Dikerjakan') {
@@ -1739,7 +1760,6 @@ export const generateWorkOrderSummaryPdf = (
     }
   }
 
-  // Pengurutan tabel: tanggal desc, lalu timingType (pre_readiness -> anytime -> clock_out), lalu nama petugas
   const timingOrder: Record<string, number> = { pre_readiness: 1, anytime: 2, clock_out: 3 };
   displayedItems.sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
@@ -1752,6 +1772,7 @@ export const generateWorkOrderSummaryPdf = (
   const totalAssigned = items.length;
   const finishedTasks = items.filter((i) => i.isDone).length;
   const notDoneTasks = items.filter((i) => !i.isDone).length;
+  const lateTasks = items.filter((i) => i.isLate).length;
   const percentDone = totalAssigned > 0 ? Math.round((finishedTasks / totalAssigned) * 100) : 0;
   const percentNotDone = totalAssigned > 0 ? 100 - percentDone : 0;
   const withPhotos = items.filter((i) => Boolean(i.photoUrl)).length;
@@ -1770,6 +1791,172 @@ export const generateWorkOrderSummaryPdf = (
     : options?.periodType === 'monthly'
     ? `Bulanan: ${formatJakartaDisplayDate(startDate || startD)} s/d ${formatJakartaDisplayDate(endDate || today)}`
     : `${startDate ? formatJakartaDisplayDate(startDate) : formatJakartaDisplayDate(startD)} s/d ${endDate ? formatJakartaDisplayDate(endDate) : formatJakartaDisplayDate(today)}`;
+
+  return {
+    items,
+    displayedItems,
+    totalAssigned,
+    finishedTasks,
+    notDoneTasks,
+    lateTasks,
+    percentDone,
+    percentNotDone,
+    withPhotos,
+    uniqueStaff,
+    periodText,
+    datesInRange,
+    startD,
+    endD,
+    isAllTime,
+  };
+}
+
+const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string => `
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 4%;">No</th>
+        <th style="width: 14%;">Waktu & Jadwal</th>
+        <th style="width: 14%;">Divisi & Unit / Area</th>
+        <th style="width: 26%;">Uraian Pekerjaan & Standar SOP</th>
+        <th style="width: 14%;">Petugas Pelaksana</th>
+        <th style="width: 16%;">Status & Foto Bukti (Drive)</th>
+        <th style="width: 12%;">Catatan / Keterangan</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${
+        displayedItems.length === 0
+          ? `<tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 20px;">Tidak ada catatan work order pada periode ini.</td></tr>`
+          : displayedItems
+              .map(
+                (item, idx) => `
+        <tr style="${!item.isDone ? 'background-color: #fffbfb;' : ''}">
+          <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
+          <td style="vertical-align: top;">
+            <div style="font-weight: 800; color: #0f172a; font-size: 9.5px;">${formatJakartaDisplayDate(item.date)}</div>
+            ${
+              item.timestamp
+                ? `<div style="font-size: 8.5px; color: #64748b; font-family: monospace; margin-top: 2px;">
+                     ${new Date(item.timestamp).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB
+                   </div>`
+                : `<div style="font-size: 8px; color: #dc2626; font-weight: 800; margin-top: 2px;">JADWAL HARIAN</div>`
+            }
+            <div style="margin-top: 3px;">
+              <span class="badge ${item.timingType === 'pre_readiness' ? 'badge-urgent' : item.timingType === 'clock_out' ? 'badge-completed' : 'badge-low'}" style="font-size: 7.5px;">
+                ${item.timingType === 'pre_readiness' ? 'Pre-Readiness (Pagi)' : item.timingType === 'clock_out' ? 'Clock-Out (Sore)' : 'Standar Rutin'}
+              </span>
+            </div>
+          </td>
+          <td style="vertical-align: top;">
+            <span class="badge ${item.division === 'PLH' ? 'badge-internal' : 'badge-completed'}" style="font-size: 8px;">
+              ${escapeHtml(item.division || 'OB')}
+            </span>
+            <div style="font-weight: 700; color: #0f172a; font-size: 9.5px; margin-top: 2px;">
+              ${escapeHtml(item.unit)}
+            </div>
+            ${item.area ? `<div style="font-size: 8px; color: #047857; font-weight: 600;">${escapeHtml(item.area)}</div>` : ''}
+          </td>
+          <td style="vertical-align: top;">
+            <div style="font-weight: 800; color: ${item.isDone ? '#0f172a' : '#b91c1c'}; font-size: 10px;">${escapeHtml(item.taskTitle)}</div>
+            <div style="font-size: 8px; color: #64748b; margin-top: 2px;">
+              Kategori: <strong>${escapeHtml(item.category)}</strong>
+            </div>
+          </td>
+          <td style="vertical-align: top;">
+            <div style="font-weight: 800; color: #0f172a; font-size: 9.5px;">${escapeHtml(item.userName)}</div>
+            <div style="font-size: 8px; color: #64748b;">${item.userRole === 'kordinator' ? 'Kordinator Lapangan' : 'Staff Pelaksana'}</div>
+          </td>
+          <td style="vertical-align: top;">
+            <div>
+              <span class="badge ${
+                item.status === 'Tidak Dikerjakan'
+                  ? 'badge-urgent'
+                  : item.status === 'Selesai' && !item.isLate
+                  ? 'badge-low'
+                  : item.status === 'Terlambat' || item.isLate
+                  ? 'badge-urgent'
+                  : item.status === 'Dinas Luar'
+                  ? 'badge-medium'
+                  : 'badge-completed'
+              }" style="font-size: 8px; ${item.status === 'Tidak Dikerjakan' ? 'background-color: #fee2e2; color: #991b1b; border: 1px solid #f87171; font-weight: 800;' : ''}">
+                ${item.status === 'Tidak Dikerjakan' ? '❌ Tidak Dikerjakan' : item.isLate ? 'Selesai (Terlambat)' : escapeHtml(item.status)}
+              </span>
+            </div>
+            ${
+              item.photoUrl
+                ? `
+              <div style="margin-top: 4px;">
+                <img
+                  src="${formatGoogleDriveImageUrl(item.photoUrl)}"
+                  onerror="if(this.getAttribute('data-fid') && this.src.indexOf('thumbnail')===-1){this.src='https://drive.google.com/thumbnail?id='+this.getAttribute('data-fid')+'&sz=w600';}"
+                  data-fid="${extractGoogleDriveFileId(item.photoUrl) || ''}"
+                  style="height: 50px; width: 70px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; background-color: #f1f5f9; display: block;"
+                  alt="Foto Pengerjaan"
+                />
+                <a href="${getGoogleDriveViewLink(item.photoUrl)}" target="_blank" style="font-size: 7.5px; color: #0284c7; text-decoration: underline; display: block; margin-top: 2px; word-break: break-all; font-weight: 700;">🔗 Link Foto Drive</a>
+              </div>
+            `
+                : `<div style="font-size: 7.5px; color: ${item.isDone ? '#94a3b8' : '#dc2626'}; font-style: italic; margin-top: 3px; font-weight: 600;">${item.isDone ? 'Tanpa foto bukti' : '(Tanpa Foto - Tidak Dikerjakan)'}</div>`
+            }
+          </td>
+          <td style="vertical-align: top; font-size: 8.5px;">
+            ${item.status === 'Tidak Dikerjakan' ? `<div style="color: #dc2626; font-weight: 600; font-style: italic;">${escapeHtml(item.notes)}</div>` : ''}
+            ${item.isLate && item.lateReason ? `<div style="color: #b91c1c; font-style: italic;">"Alasan: ${escapeHtml(item.lateReason)}"</div>` : ''}
+            ${item.notes && item.status !== 'Tidak Dikerjakan' && !item.isLate ? `<div style="color: #334155; font-style: italic;">"${escapeHtml(item.notes)}"</div>` : ''}
+            ${
+              item.kordinatorScore
+                ? `
+              <div style="margin-top: 3px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 3px; padding: 2px 4px; color: #065f46; font-size: 8px;">
+                <strong>Nilai Kord:</strong> ${item.kordinatorScore}/10
+                ${item.kordinatorNotes ? `<div>${escapeHtml(item.kordinatorNotes)}</div>` : ''}
+              </div>
+            `
+                : ''
+            }
+            ${item.isDone && !item.notes && !item.lateReason && !item.kordinatorScore ? '<span style="color: #94a3b8;">-</span>' : ''}
+          </td>
+        </tr>
+      `
+              )
+              .join('')
+      }
+    </tbody>
+  </table>
+`;
+
+/**
+ * 4. Unduh / Cetak Rekapitulasi Work Order Tugas Harian Resmi untuk Seluruh OB & PLH
+ * Mendukung filter harian, mingguan, bulanan, semua waktu, divisi (OB / PLH / Semua), multi-petugas, status, dan menampilkan bukti foto live pengerjaan
+ */
+export const generateWorkOrderSummaryPdf = (
+  taskLogs: TaskLog[],
+  masterTasks: MasterTask[],
+  jobBarengList: JobBareng[],
+  users: User[],
+  options?: WorkOrderSummaryPdfOptions
+): string => {
+  const division = options?.division || 'Semua';
+  const divisionText =
+    division === 'OB'
+      ? 'OB & OG (OFFICE BOY & OFFICE GIRL)'
+      : division === 'PLH'
+      ? 'PLH (PEMELIHARAAN LINGKUNGAN HIDUP)'
+      : 'SELURUH DIVISI FM (OB & OG & PLH)';
+
+  const docNumber = `SPK-WO-${division === 'OB' ? 'OB-OG' : division.toUpperCase()}-${getJakartaDateString().replace(/-/g, '')}`;
+
+  const {
+    displayedItems,
+    totalAssigned,
+    finishedTasks,
+    notDoneTasks,
+    percentDone,
+    percentNotDone,
+    withPhotos,
+    uniqueStaff,
+    periodText,
+  } = buildWorkOrderReportData(taskLogs, masterTasks, users, options);
 
   const docHeading = options?.title || 'REKAP REALISASI WORK ORDER TUGAS';
 
@@ -1820,117 +2007,7 @@ export const generateWorkOrderSummaryPdf = (
         RINCIAN REALISASI PELAKSANAAN WORK ORDER & TUGAS HARIAN
       </h4>
 
-      <table>
-        <thead>
-          <tr>
-            <th style="width: 4%;">No</th>
-            <th style="width: 14%;">Waktu & Jadwal</th>
-            <th style="width: 14%;">Divisi & Unit / Area</th>
-            <th style="width: 26%;">Uraian Pekerjaan & Standar SOP</th>
-            <th style="width: 14%;">Petugas Pelaksana</th>
-            <th style="width: 16%;">Status & Foto Bukti (Drive)</th>
-            <th style="width: 12%;">Catatan / Keterangan</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${
-            displayedItems.length === 0
-              ? `<tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 20px;">Tidak ada catatan work order pada periode ini.</td></tr>`
-              : displayedItems
-                  .map(
-                    (item, idx) => `
-            <tr style="${!item.isDone ? 'background-color: #fffbfb;' : ''}">
-              <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
-              <td style="vertical-align: top;">
-                <div style="font-weight: 800; color: #0f172a; font-size: 9.5px;">${formatJakartaDisplayDate(item.date)}</div>
-                ${
-                  item.timestamp
-                    ? `<div style="font-size: 8.5px; color: #64748b; font-family: monospace; margin-top: 2px;">
-                         ${new Date(item.timestamp).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB
-                       </div>`
-                    : `<div style="font-size: 8px; color: #dc2626; font-weight: 800; margin-top: 2px;">JADWAL HARIAN</div>`
-                }
-                <div style="margin-top: 3px;">
-                  <span class="badge ${item.timingType === 'pre_readiness' ? 'badge-urgent' : item.timingType === 'clock_out' ? 'badge-completed' : 'badge-low'}" style="font-size: 7.5px;">
-                    ${item.timingType === 'pre_readiness' ? 'Pre-Readiness (Pagi)' : item.timingType === 'clock_out' ? 'Clock-Out (Sore)' : 'Standar Rutin'}
-                  </span>
-                </div>
-              </td>
-              <td style="vertical-align: top;">
-                <span class="badge ${item.division === 'PLH' ? 'badge-internal' : 'badge-completed'}" style="font-size: 8px;">
-                  ${item.division || 'OB'}
-                </span>
-                <div style="font-weight: 700; color: #0f172a; font-size: 9.5px; margin-top: 2px;">
-                  ${item.unit}
-                </div>
-                ${item.area ? `<div style="font-size: 8px; color: #047857; font-weight: 600;">${item.area}</div>` : ''}
-              </td>
-              <td style="vertical-align: top;">
-                <div style="font-weight: 800; color: ${item.isDone ? '#0f172a' : '#b91c1c'}; font-size: 10px;">${item.taskTitle}</div>
-                <div style="font-size: 8px; color: #64748b; margin-top: 2px;">
-                  Kategori: <strong>${item.category}</strong>
-                </div>
-              </td>
-              <td style="vertical-align: top;">
-                <div style="font-weight: 800; color: #0f172a; font-size: 9.5px;">${item.userName}</div>
-                <div style="font-size: 8px; color: #64748b;">${item.userRole === 'kordinator' ? 'Kordinator Lapangan' : 'Staff Pelaksana'}</div>
-              </td>
-              <td style="vertical-align: top;">
-                <div>
-                  <span class="badge ${
-                    item.status === 'Tidak Dikerjakan'
-                      ? 'badge-urgent'
-                      : item.status === 'Selesai' && !item.isLate
-                      ? 'badge-low'
-                      : item.status === 'Terlambat' || item.isLate
-                      ? 'badge-urgent'
-                      : item.status === 'Dinas Luar'
-                      ? 'badge-medium'
-                      : 'badge-completed'
-                  }" style="font-size: 8px; ${item.status === 'Tidak Dikerjakan' ? 'background-color: #fee2e2; color: #991b1b; border: 1px solid #f87171; font-weight: 800;' : ''}">
-                    ${item.status === 'Tidak Dikerjakan' ? '❌ Tidak Dikerjakan' : item.isLate ? 'Selesai (Terlambat)' : item.status}
-                  </span>
-                </div>
-                ${
-                  item.photoUrl
-                    ? `
-                  <div style="margin-top: 4px;">
-                    <img
-                      src="${formatGoogleDriveImageUrl(item.photoUrl)}"
-                      onerror="if(this.getAttribute('data-fid') && this.src.indexOf('thumbnail')===-1){this.src='https://drive.google.com/thumbnail?id='+this.getAttribute('data-fid')+'&sz=w600';}"
-                      data-fid="${extractGoogleDriveFileId(item.photoUrl) || ''}"
-                      style="height: 50px; width: 70px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; background-color: #f1f5f9; display: block;"
-                      alt="Foto Pengerjaan"
-                    />
-                    <a href="${getGoogleDriveViewLink(item.photoUrl)}" target="_blank" style="font-size: 7.5px; color: #0284c7; text-decoration: underline; display: block; margin-top: 2px; word-break: break-all; font-weight: 700;">🔗 Link Foto Drive</a>
-                  </div>
-                `
-                    : `<div style="font-size: 7.5px; color: ${item.isDone ? '#94a3b8' : '#dc2626'}; font-style: italic; margin-top: 3px; font-weight: 600;">${item.isDone ? 'Tanpa foto bukti' : '(Tanpa Foto - Tidak Dikerjakan)'}</div>`
-                }
-              </td>
-              <td style="vertical-align: top; font-size: 8.5px;">
-                ${item.status === 'Tidak Dikerjakan' ? `<div style="color: #dc2626; font-weight: 600; font-style: italic;">${item.notes}</div>` : ''}
-                ${item.isLate && item.lateReason ? `<div style="color: #b91c1c; font-style: italic;">"Alasan: ${item.lateReason}"</div>` : ''}
-                ${item.notes && item.status !== 'Tidak Dikerjakan' && !item.isLate ? `<div style="color: #334155; font-style: italic;">"${item.notes}"</div>` : ''}
-                ${
-                  item.kordinatorScore
-                    ? `
-                  <div style="margin-top: 3px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 3px; padding: 2px 4px; color: #065f46; font-size: 8px;">
-                    <strong>Nilai Kord:</strong> ${item.kordinatorScore}/10
-                    ${item.kordinatorNotes ? `<div>${item.kordinatorNotes}</div>` : ''}
-                  </div>
-                `
-                    : ''
-                }
-                ${item.isDone && !item.notes && !item.lateReason && !item.kordinatorScore ? '<span style="color: #94a3b8;">-</span>' : ''}
-              </td>
-            </tr>
-          `
-                  )
-                  .join('')
-          }
-        </tbody>
-      </table>
+      ${renderWorkOrderTableHtml(displayedItems)}
 
       ${division === 'PLH' || division === 'Semua' ? getPlhStatusExplanationBlock() : ''}
 
@@ -1941,6 +2018,988 @@ export const generateWorkOrderSummaryPdf = (
           <div class="signature-box">
             <strong>${uniqueStaff[0] || 'Staff Pelaksana'}</strong><br/>
             <span style="font-size: 8.5px; color: #64748b;">Tim Pelaksana FM</span>
+          </div>
+        </div>
+        <div>
+          <div style="font-size: 9px; color: #64748b; font-weight: 700;">
+            ${division === 'PLH' ? 'KORDINATOR DIVISI PLH' : division === 'OB' ? 'KORDINATOR DIVISI OB & OG' : 'KORDINATOR LAPANGAN FM'}
+          </div>
+          <div class="signature-box">
+            <strong>${division === 'PLH' ? 'Rahmat Hidayat' : division === 'OB' ? 'Lili Ariyanto' : 'Lili Ariyanto / Rahmat Hidayat'}</strong><br/>
+            <span style="font-size: 8.5px; color: #64748b;">Kordinator Lapangan FM</span>
+          </div>
+        </div>
+        <div>
+          <div style="font-size: 9px; color: #64748b; font-weight: 700;">KEPALA BAGIAN FM</div>
+          <div class="signature-box">
+            <strong>Alpian</strong><br/>
+            <span style="font-size: 8.5px; color: #64748b;">Kepala Bagian Facility Management</span>
+          </div>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+};
+
+/**
+ * 5. GENERATOR PDF CUSTOM ADMIN TERPADU (Modular Multi-Bagian)
+ * Admin dapat memilih bagian apa saja yang ingin dicetak dalam 1 dokumen PDF resmi:
+ * - Ringkasan Eksekutif & KPI
+ * - Rata-rata & Rekap Nilai Kordinator (& Kepala Unit / Akumulasi)
+ * - Rincian Rata-rata Nilai 15 Kriteria OB & 4 Kriteria PLH
+ * - Work Order Tugas (Harian/Mingguan/Bulanan + Foto Drive)
+ * - Job Bareng & Tugas Insidental
+ * - Inspeksi Silang (Peer Inspection)
+ * - Rekap Dinas Luar
+ * - Monitoring Pemeliharaan Pohon PLH
+ */
+export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptions): string => {
+  const sections: AdminPdfSectionKey[] =
+    options.sections && options.sections.length > 0 ? options.sections : ['work_order'];
+  const sectionSet = new Set<AdminPdfSectionKey>(sections);
+
+  const division = options.division || 'Semua';
+  const divisionText =
+    division === 'OB'
+      ? 'OB & OG (OFFICE BOY & OFFICE GIRL)'
+      : division === 'PLH'
+      ? 'PLH (PEMELIHARAAN LINGKUNGAN HIDUP)'
+      : 'SELURUH DIVISI FM (OB & OG & PLH)';
+
+  const unitFilter = options.unitFilter && options.unitFilter !== 'Semua' ? options.unitFilter : null;
+  const staffNamesFilter =
+    options.staffNames && options.staffNames.length > 0
+      ? options.staffNames.map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : options.staffName && options.staffName !== 'Semua'
+      ? [options.staffName.trim().toLowerCase()]
+      : null;
+
+  const userLookupById = new Map<string, User>();
+  const userLookupByName = new Map<string, User>();
+  (options.users || []).forEach((u) => {
+    if (u.id) userLookupById.set(u.id, u);
+    if (u.name) userLookupByName.set(u.name.trim().toLowerCase(), u);
+  });
+
+  const matchesStaffName = (candidateName?: string, candidateId?: string): boolean => {
+    if (!staffNamesFilter || staffNamesFilter.length === 0) return true;
+    const uObj = (candidateId ? userLookupById.get(candidateId) : undefined) ||
+      (candidateName ? userLookupByName.get(candidateName.trim().toLowerCase()) : undefined);
+    const pool = [candidateName, candidateId, uObj?.name, uObj?.username]
+      .map((v) => (v || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (pool.length === 0) return false;
+    return staffNamesFilter.some((target) =>
+      pool.some((p) => p === target || p.includes(target) || target.includes(p))
+    );
+  };
+
+  const matchesUnitAndDivision = (
+    itemDivision?: string,
+    itemUnit?: string,
+    candidateUserName?: string,
+    candidateUserId?: string,
+    itemArea?: string
+  ): boolean => {
+    const uObj = (candidateUserId ? userLookupById.get(candidateUserId) : undefined) ||
+      (candidateUserName ? userLookupByName.get(candidateUserName.trim().toLowerCase()) : undefined);
+
+    if (division !== 'Semua') {
+      const resolvedDiv = itemDivision && itemDivision !== 'Semua' ? itemDivision : uObj?.division || 'OB';
+      if (resolvedDiv !== division && itemDivision !== 'Semua') return false;
+    }
+
+    if (unitFilter) {
+      const normFilter = unitFilter.trim().toLowerCase();
+      const candidates = [itemUnit, itemArea, uObj?.unit, uObj?.assignedArea]
+        .map((v) => (v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const matches = candidates.some(
+        (c) => c === normFilter || c === 'semua unit' || c.includes(normFilter) || normFilter.includes(c)
+      );
+      if (!matches) return false;
+    }
+
+    return true;
+  };
+
+  // Date bounds setup
+  const isAllTime = options.periodType === 'all' || (!options.startDate && !options.endDate);
+  const startDate = options.startDate || '';
+  const endDate = options.endDate || '';
+  const isDateInBounds = (rawDate?: string): boolean => {
+    if (isAllTime) return true;
+    const norm = normalizeDateString(rawDate);
+    if (!norm) return false;
+    if (startDate && norm < startDate) return false;
+    if (endDate && norm > endDate) return false;
+    return true;
+  };
+
+  // 1. Build Work Order Data (needed if work_order or ringkasan_kpi selected)
+  const woData = buildWorkOrderReportData(
+    options.taskLogs || [],
+    options.masterTasks || [],
+    options.users || [],
+    options
+  );
+
+  // 2. Filter Weekly Scores (Nilai Kordinator & Kepala Unit)
+  const filteredScores = (options.weeklyScores || [])
+    .filter((w) => {
+      if (!matchesUnitAndDivision(w.division, w.unit, w.userName, w.userId)) return false;
+      if (!matchesStaffName(w.userName, w.userId)) return false;
+      const scoreDate =
+        normalizeDateString(w.saturdayDate) ||
+        normalizeDateString(w.timestamp) ||
+        normalizeDateString(w.dateRange);
+      if (!isDateInBounds(scoreDate)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const da = normalizeDateString(a.saturdayDate) || normalizeDateString(a.timestamp) || '';
+      const db = normalizeDateString(b.saturdayDate) || normalizeDateString(b.timestamp) || '';
+      if (da !== db) return db.localeCompare(da);
+      return (a.userName || '').localeCompare(b.userName || '');
+    });
+
+  // Aggregate per-staff averages for Nilai Kordinator / Kepala Unit / Akumulasi
+  interface StaffScoreSummary {
+    userKey: string;
+    userName: string;
+    division: string;
+    unit: string;
+    evalCount: number;
+    kordScores: number[];
+    kuScores: number[];
+    finalScores: number[];
+    latestDate: string;
+    latestNotes: string;
+  }
+
+  const staffScoreMap = new Map<string, StaffScoreSummary>();
+  filteredScores.forEach((ws) => {
+    const key = (ws.userName || ws.userId || 'Petugas').trim().toLowerCase();
+    const uObj = userLookupById.get(ws.userId) || userLookupByName.get((ws.userName || '').trim().toLowerCase());
+    const resolvedDiv = ws.division || uObj?.division || (ws.evaluationType === 'PLH_4' ? 'PLH' : 'OB');
+    const resolvedUnit = ws.unit || uObj?.assignedArea || uObj?.unit || '-';
+
+    if (!staffScoreMap.has(key)) {
+      staffScoreMap.set(key, {
+        userKey: key,
+        userName: ws.userName || uObj?.name || 'Petugas',
+        division: resolvedDiv,
+        unit: resolvedUnit,
+        evalCount: 0,
+        kordScores: [],
+        kuScores: [],
+        finalScores: [],
+        latestDate: '',
+        latestNotes: '',
+      });
+    }
+    const entry = staffScoreMap.get(key)!;
+    entry.evalCount += 1;
+
+    const kordVal =
+      typeof ws.kordinatorScore === 'number' && !isNaN(ws.kordinatorScore)
+        ? ws.kordinatorScore
+        : ws.evaluatorRole !== 'kepala_unit' && typeof ws.score === 'number' && !isNaN(ws.score)
+        ? ws.score
+        : undefined;
+    if (kordVal !== undefined) entry.kordScores.push(kordVal);
+
+    if (typeof ws.kepalaUnitScore === 'number' && !isNaN(ws.kepalaUnitScore)) {
+      entry.kuScores.push(ws.kepalaUnitScore);
+    }
+
+    const finalVal =
+      typeof ws.accumulatedScore === 'number' && !isNaN(ws.accumulatedScore)
+        ? ws.accumulatedScore
+        : typeof ws.score === 'number' && !isNaN(ws.score)
+        ? ws.score
+        : kordVal ?? ws.kepalaUnitScore;
+    if (finalVal !== undefined) entry.finalScores.push(finalVal);
+
+    const sDate = normalizeDateString(ws.saturdayDate) || normalizeDateString(ws.timestamp) || '';
+    if (!entry.latestDate || sDate >= entry.latestDate) {
+      entry.latestDate = sDate;
+      entry.latestNotes = ws.kordinatorNotes || ws.kepalaUnitNotes || ws.notes || entry.latestNotes;
+    }
+  });
+
+  const staffScoreSummaries = Array.from(staffScoreMap.values()).sort((a, b) => {
+    const avgA = a.finalScores.length > 0 ? a.finalScores.reduce((s, v) => s + v, 0) / a.finalScores.length : 0;
+    const avgB = b.finalScores.length > 0 ? b.finalScores.reduce((s, v) => s + v, 0) / b.finalScores.length : 0;
+    if (avgB !== avgA) return avgB - avgA;
+    return a.userName.localeCompare(b.userName);
+  });
+
+  const allKordVals = filteredScores
+    .map((w) =>
+      typeof w.kordinatorScore === 'number'
+        ? w.kordinatorScore
+        : w.evaluatorRole !== 'kepala_unit'
+        ? w.score
+        : undefined
+    )
+    .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+  const allKuVals = filteredScores
+    .map((w) => w.kepalaUnitScore)
+    .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+  const allFinalVals = filteredScores
+    .map((w) => w.accumulatedScore ?? w.score)
+    .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+
+  const avgTeamKord = allKordVals.length > 0 ? allKordVals.reduce((s, v) => s + v, 0) / allKordVals.length : null;
+  const avgTeamKu = allKuVals.length > 0 ? allKuVals.reduce((s, v) => s + v, 0) / allKuVals.length : null;
+  const avgTeamFinal = allFinalVals.length > 0 ? allFinalVals.reduce((s, v) => s + v, 0) / allFinalVals.length : null;
+
+  const getPredikatInfo = (scoreVal: number) => {
+    if (scoreVal >= 3.5) return { label: 'Sangat Baik', badge: 'badge-low' };
+    if (scoreVal >= 3.0) return { label: 'Baik (Sesuai Standar)', badge: 'badge-completed' };
+    if (scoreVal >= 2.5) return { label: 'Cukup', badge: 'badge-medium' };
+    return { label: 'Perlu Pembinaan', badge: 'badge-urgent' };
+  };
+
+  // 3. Filter Job Bareng & Tugas Insidental
+  const filteredJobBareng = (options.jobBarengList || [])
+    .filter((jb) => {
+      if (division !== 'Semua' && jb.division && jb.division !== 'Semua' && jb.division !== division) return false;
+      if (unitFilter && jb.targetUnit && jb.targetUnit !== 'Semua Unit') {
+        const normU = unitFilter.trim().toLowerCase();
+        const tU = jb.targetUnit.trim().toLowerCase();
+        const tA = (jb.targetArea || '').trim().toLowerCase();
+        if (!tU.includes(normU) && !normU.includes(tU) && !tA.includes(normU)) return false;
+      }
+      if (!isDateInBounds(jb.date || jb.createdAt)) return false;
+      if (staffNamesFilter && staffNamesFilter.length > 0) {
+        const people = [
+          ...(jb.assignedUserNames || []),
+          ...(jb.participantNames || []),
+          ...(jb.completedUserNames || []),
+        ].map((n) => n.toLowerCase());
+        const matched = people.length === 0 || staffNamesFilter.some((st) => people.some((p) => p.includes(st) || st.includes(p)));
+        if (!matched) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  // 4. Filter Peer Inspections
+  const filteredPeerInspections = (options.peerInspections || [])
+    .filter((pi) => {
+      if (!matchesUnitAndDivision(pi.division, pi.targetUnit, pi.targetUserName, pi.targetUserId, pi.area)) {
+        return false;
+      }
+      if (staffNamesFilter && staffNamesFilter.length > 0) {
+        const matchTarget = matchesStaffName(pi.targetUserName, pi.targetUserId);
+        const matchInsp = matchesStaffName(pi.inspectorName, pi.inspectorId);
+        if (!matchTarget && !matchInsp) return false;
+      }
+      if (!isDateInBounds(pi.date || pi.timestamp)) return false;
+      return true;
+    })
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  // 5. Filter Dinas Requests
+  const filteredDinas = (options.dinasRequests || [])
+    .filter((dr) => {
+      if (!matchesUnitAndDivision(dr.division, dr.unit, dr.userName, dr.userId)) return false;
+      if (!matchesStaffName(dr.userName, dr.userId)) return false;
+      if (!isDateInBounds(dr.date || dr.createdAt)) return false;
+      return true;
+    })
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  // 6. Filter Tree Work Orders (PLH)
+  const filteredTrees = (options.treeWorkOrders || [])
+    .filter((t) => {
+      if (division === 'OB') return false;
+      if (unitFilter) {
+        const normU = unitFilter.trim().toLowerCase();
+        const tArea = (t.area || '').trim().toLowerCase();
+        if (!tArea.includes(normU) && !normU.includes(tArea)) return false;
+      }
+      if (staffNamesFilter && staffNamesFilter.length > 0) {
+        const matched =
+          matchesStaffName(t.assignedStaffName) ||
+          matchesStaffName(t.lastCheckedByName) ||
+          matchesStaffName(t.handledByName) ||
+          matchesStaffName(t.reportedByName);
+        if (!matched) return false;
+      }
+      return true;
+    });
+
+  // Determine smart document title based on selected sections
+  const sectionLabelsMap: Record<AdminPdfSectionKey, string> = {
+    ringkasan_kpi: 'Ringkasan KPI',
+    nilai_kordinator: 'Rata-rata Nilai Kordinator',
+    sop_kriteria: 'Kriteria SOP (15 OB / 4 PLH)',
+    work_order: 'Work Order Tugas',
+    job_bareng: 'Job Bareng & Insidental',
+    inspeksi_silang: 'Inspeksi Silang',
+    dinas_luar: 'Pengajuan Dinas Luar',
+    pohon_plh: 'Monitoring Pohon PLH',
+  };
+
+  let docHeading = options.title || '';
+  if (!docHeading) {
+    if (sections.length === 1 && sections[0] === 'nilai_kordinator') {
+      docHeading = 'REKAPITULASI & RATA-RATA NILAI KORDINATOR';
+    } else if (sections.length === 1 && sections[0] === 'job_bareng') {
+      docHeading = 'LAPORAN REKAP JOB BARENG & TUGAS INSIDENTAL';
+    } else if (sections.length === 1 && sections[0] === 'work_order') {
+      docHeading = 'REKAP REALISASI WORK ORDER TUGAS';
+    } else if (sections.length === 1 && sections[0] === 'inspeksi_silang') {
+      docHeading = 'LAPORAN HASIL INSPEKSI SILANG (PEER INSPECTION)';
+    } else if (sections.length === 1 && sections[0] === 'dinas_luar') {
+      docHeading = 'REKAPITULASI PENGAJUAN & PERSETUJUAN DINAS LUAR';
+    } else if (
+      sections.every((s) => s === 'ringkasan_kpi' || s === 'nilai_kordinator' || s === 'sop_kriteria')
+    ) {
+      docHeading = 'LAPORAN EVALUASI & RATA-RATA NILAI KORDINATOR';
+    } else {
+      docHeading = 'LAPORAN TERPADU FACILITY MANAGEMENT (ADMIN)';
+    }
+  }
+
+  const docNumber = `RPT-ADM-${division === 'OB' ? 'OB-OG' : division.toUpperCase()}-${getJakartaDateString().replace(/-/g, '')}`;
+  const selectedStaffSummary =
+    options.staffNames && options.staffNames.length > 0
+      ? options.staffNames.length <= 3
+        ? options.staffNames.join(', ')
+        : `${options.staffNames.length} Petugas Terpilih`
+      : options.staffName && options.staffName !== 'Semua'
+      ? options.staffName
+      : 'Semua Petugas Sesuai Filter';
+
+  let sectionIndex = 0;
+  const nextSectionLetter = () => String.fromCharCode(65 + sectionIndex++);
+
+  const partsHtml: string[] = [];
+
+  // SECTION: Ringkasan Eksekutif & KPI
+  if (sectionSet.has('ringkasan_kpi')) {
+    const secCode = nextSectionLetter();
+    const completedJb = filteredJobBareng.filter((j) => j.status === 'Selesai').length;
+    const approvedDinas = filteredDinas.filter((d) => d.status === 'Disetujui').length;
+    const okInspections = filteredPeerInspections.filter((p) => p.status !== 'Ada Temuan / Perlu Perbaikan').length;
+
+    partsHtml.push(`
+      <div style="margin-top: 14px; page-break-inside: avoid;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 8px 0; text-transform: uppercase; border-left: 4px solid #047857; padding-left: 8px;">
+          ${secCode}. RINGKASAN EKSEKUTIF & INDIKATOR KINERJA (KPI)
+        </h4>
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px;">
+          <div style="background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 8px 10px;">
+            <div style="font-size: 8.5px; color: #166534; font-weight: 700; text-transform: uppercase;">Realisasi Work Order</div>
+            <div style="font-size: 18px; font-weight: 900; color: #047857; margin-top: 2px;">${woData.percentDone}%</div>
+            <div style="font-size: 8px; color: #475569;">${woData.finishedTasks} Selesai / ${woData.totalAssigned} Tugas</div>
+          </div>
+          <div style="background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 8px 10px;">
+            <div style="font-size: 8.5px; color: #1e40af; font-weight: 700; text-transform: uppercase;">Rata-rata Nilai Kordinator</div>
+            <div style="font-size: 18px; font-weight: 900; color: #1d4ed8; margin-top: 2px;">${avgTeamKord !== null ? avgTeamKord.toFixed(2) : '—'} <span style="font-size: 10px; font-weight: 600;">/ 4.00</span></div>
+            <div style="font-size: 8px; color: #475569;">${filteredScores.length} Penilaian Tercatat</div>
+          </div>
+          <div style="background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 8px 10px;">
+            <div style="font-size: 8.5px; color: #92400e; font-weight: 700; text-transform: uppercase;">Job Bareng & Insidental</div>
+            <div style="font-size: 18px; font-weight: 900; color: #b45309; margin-top: 2px;">${filteredJobBareng.length}</div>
+            <div style="font-size: 8px; color: #475569;">${completedJb} Selesai • ${filteredJobBareng.length - completedJb} Aktif/Batal</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px;">
+            <div style="font-size: 8.5px; color: #334155; font-weight: 700; text-transform: uppercase;">Inspeksi & Dinas Luar</div>
+            <div style="font-size: 14px; font-weight: 900; color: #0f172a; margin-top: 4px;">${filteredPeerInspections.length} Insp • ${approvedDinas} Dinas</div>
+            <div style="font-size: 8px; color: #475569;">${okInspections} Inspeksi Sesuai Standar</div>
+          </div>
+        </div>
+      </div>
+    `);
+  }
+
+  // SECTION: Rata-rata & Rekap Nilai Kordinator
+  if (sectionSet.has('nilai_kordinator')) {
+    const secCode = nextSectionLetter();
+    const overallPred = avgTeamFinal !== null ? getPredikatInfo(avgTeamFinal) : null;
+
+    partsHtml.push(`
+      <div style="margin-top: 16px;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 8px 0; text-transform: uppercase; border-left: 4px solid #1d4ed8; padding-left: 8px;">
+          ${secCode}. REKAPITULASI & RATA-RATA NILAI KORDINATOR (SKALA 1.00 - 4.00)
+        </h4>
+
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; page-break-inside: avoid;">
+          <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 8px 10px;">
+            <div style="font-size: 8.5px; font-weight: 700; color: #1e40af;">RATA-RATA NILAI KORDINATOR</div>
+            <div style="font-size: 16px; font-weight: 900; color: #1d4ed8;">${avgTeamKord !== null ? avgTeamKord.toFixed(2) : 'Belum Ada Data'}</div>
+            <div style="font-size: 8px; color: #475569;">Dari ${allKordVals.length} input nilai kordinator</div>
+          </div>
+          <div style="background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 6px; padding: 8px 10px;">
+            <div style="font-size: 8.5px; font-weight: 700; color: #3730a3;">RATA-RATA NILAI KEPALA UNIT</div>
+            <div style="font-size: 16px; font-weight: 900; color: #4338ca;">${avgTeamKu !== null ? avgTeamKu.toFixed(2) : 'Belum Ada Data'}</div>
+            <div style="font-size: 8px; color: #475569;">Dari ${allKuVals.length} input nilai kepala unit</div>
+          </div>
+          <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 6px; padding: 8px 10px;">
+            <div style="font-size: 8.5px; font-weight: 700; color: #065f46;">RATA-RATA AKUMULASI AKHIR</div>
+            <div style="font-size: 16px; font-weight: 900; color: #047857;">
+              ${avgTeamFinal !== null ? avgTeamFinal.toFixed(2) : '—'}
+              ${overallPred ? `<span class="badge ${overallPred.badge}" style="font-size: 7.5px; margin-left: 4px; vertical-align: middle;">${overallPred.label}</span>` : ''}
+            </div>
+            <div style="font-size: 8px; color: #475569;">Total ${staffScoreSummaries.length} petugas dinilai</div>
+          </div>
+        </div>
+
+        <div style="font-size: 9.5px; font-weight: 800; color: #334155; margin: 6px 0 4px 0;">
+          1. Ringkasan Rata-Rata Nilai Per Petugas
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 4%;">No</th>
+              <th style="width: 22%;">Nama Petugas</th>
+              <th style="width: 14%;">Divisi & Unit / Area</th>
+              <th style="width: 9%; text-align: center;">Jml Evaluasi</th>
+              <th style="width: 13%; text-align: center;">Rata-rata Kordinator</th>
+              <th style="width: 13%; text-align: center;">Rata-rata Kepala Unit</th>
+              <th style="width: 13%; text-align: center;">Rata-rata Akhir</th>
+              <th style="width: 12%;">Predikat</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              staffScoreSummaries.length === 0
+                ? `<tr><td colspan="8" style="text-align: center; color: #94a3b8; padding: 14px;">Belum ada data penilaian kordinator pada rentang periode & filter ini. (Tips: Gunakan mode Mingguan, Bulanan, atau Semua Waktu untuk rekap evaluasi hari Sabtu)</td></tr>`
+                : staffScoreSummaries
+                    .map((st, idx) => {
+                      const kAvg = st.kordScores.length > 0 ? st.kordScores.reduce((a, b) => a + b, 0) / st.kordScores.length : null;
+                      const kuAvg = st.kuScores.length > 0 ? st.kuScores.reduce((a, b) => a + b, 0) / st.kuScores.length : null;
+                      const fAvg = st.finalScores.length > 0 ? st.finalScores.reduce((a, b) => a + b, 0) / st.finalScores.length : 0;
+                      const pred = getPredikatInfo(fAvg);
+                      return `
+                <tr>
+                  <td style="text-align: center; font-weight: 700;">${idx + 1}</td>
+                  <td>
+                    <div style="font-weight: 800; color: #0f172a;">${escapeHtml(st.userName)}</div>
+                    ${st.latestNotes ? `<div style="font-size: 8px; color: #64748b; font-style: italic; margin-top: 2px;">"${escapeHtml(st.latestNotes)}"</div>` : ''}
+                  </td>
+                  <td>
+                    <span class="badge ${st.division === 'PLH' ? 'badge-internal' : 'badge-completed'}" style="font-size: 7.5px;">${escapeHtml(st.division)}</span>
+                    <div style="font-size: 8.5px; font-weight: 700; color: #334155; margin-top: 2px;">${escapeHtml(st.unit)}</div>
+                  </td>
+                  <td style="text-align: center; font-weight: 700;">${st.evalCount}x</td>
+                  <td style="text-align: center; font-weight: 800; color: #1d4ed8;">${kAvg !== null ? kAvg.toFixed(2) : '—'}</td>
+                  <td style="text-align: center; font-weight: 800; color: #4338ca;">${kuAvg !== null ? kuAvg.toFixed(2) : '—'}</td>
+                  <td style="text-align: center; font-weight: 900; font-size: 11px; color: #047857;">${fAvg.toFixed(2)}</td>
+                  <td><span class="badge ${pred.badge}" style="font-size: 7.5px;">${pred.label}</span></td>
+                </tr>
+              `;
+                    })
+                    .join('') +
+                  `
+                <tr style="background-color: #f1f5f9; font-weight: 800;">
+                  <td colspan="3" style="text-align: right; text-transform: uppercase; font-size: 9.5px;">RATA-RATA KESELURUHAN TIM:</td>
+                  <td style="text-align: center;">${filteredScores.length}x</td>
+                  <td style="text-align: center; color: #1d4ed8;">${avgTeamKord !== null ? avgTeamKord.toFixed(2) : '—'}</td>
+                  <td style="text-align: center; color: #4338ca;">${avgTeamKu !== null ? avgTeamKu.toFixed(2) : '—'}</td>
+                  <td style="text-align: center; color: #047857; font-size: 11px;">${avgTeamFinal !== null ? avgTeamFinal.toFixed(2) : '—'}</td>
+                  <td>${overallPred ? `<span class="badge ${overallPred.badge}" style="font-size: 7.5px;">${overallPred.label}</span>` : '-'}</td>
+                </tr>
+              `
+            }
+          </tbody>
+        </table>
+
+        ${
+          filteredScores.length > 0
+            ? `
+          <div style="font-size: 9.5px; font-weight: 800; color: #334155; margin: 10px 0 4px 0;">
+            2. Riwayat Detail Input Penilaian Mingguan (${filteredScores.length} Data)
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 4%;">No</th>
+                <th style="width: 17%;">Tanggal / Pekan Evaluasi</th>
+                <th style="width: 19%;">Petugas & Unit</th>
+                <th style="width: 15%;">Nilai Kordinator</th>
+                <th style="width: 15%;">Nilai Kepala Unit</th>
+                <th style="width: 10%; text-align: center;">Akumulasi</th>
+                <th style="width: 20%;">Catatan / Arahan</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredScores
+                .map((ws, idx) => {
+                  const rawDate = normalizeDateString(ws.saturdayDate) || normalizeDateString(ws.timestamp);
+                  const dateDisplay = rawDate ? formatJakartaDisplayDate(rawDate) : ws.dateRange || ws.saturdayDate || '-';
+                  const kVal =
+                    typeof ws.kordinatorScore === 'number'
+                      ? ws.kordinatorScore
+                      : ws.evaluatorRole !== 'kepala_unit'
+                      ? ws.score
+                      : undefined;
+                  const kuVal = ws.kepalaUnitScore;
+                  const finVal = ws.accumulatedScore ?? ws.score;
+                  return `
+                  <tr>
+                    <td style="text-align: center; font-weight: 700;">${idx + 1}</td>
+                    <td>
+                      <div style="font-weight: 700; color: #0f172a; font-size: 9px;">${escapeHtml(dateDisplay)}</div>
+                      ${ws.dateRange ? `<div style="font-size: 7.5px; color: #64748b;">${escapeHtml(ws.dateRange)}</div>` : ''}
+                    </td>
+                    <td>
+                      <div style="font-weight: 800; color: #0f172a;">${escapeHtml(ws.userName)}</div>
+                      <div style="font-size: 8px; color: #64748b;">${escapeHtml(ws.division || 'OB')} • ${escapeHtml(ws.unit)}</div>
+                    </td>
+                    <td>
+                      ${kVal !== undefined ? `<strong style="color: #1d4ed8;">${kVal.toFixed(2)}</strong><div style="font-size: 7.5px; color: #64748b;">${escapeHtml(ws.kordinatorName || 'Kordinator')}</div>` : '<span style="color: #94a3b8;">—</span>'}
+                    </td>
+                    <td>
+                      ${kuVal !== undefined ? `<strong style="color: #4338ca;">${kuVal.toFixed(2)}</strong><div style="font-size: 7.5px; color: #64748b;">${escapeHtml(ws.kepalaUnitName || 'Kepala Unit')}</div>` : '<span style="color: #94a3b8;">—</span>'}
+                    </td>
+                    <td style="text-align: center; font-weight: 900; color: #047857;">${typeof finVal === 'number' ? finVal.toFixed(2) : '-'}</td>
+                    <td style="font-size: 8.5px; color: #334155; font-style: italic;">${escapeHtml(ws.kordinatorNotes || ws.kepalaUnitNotes || ws.notes || '-')}</td>
+                  </tr>
+                `;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        `
+            : ''
+        }
+      </div>
+    `);
+  }
+
+  // SECTION: Rincian Kriteria SOP (15 Standar Kebersihan OB & 4 Kriteria PLH)
+  if (sectionSet.has('sop_kriteria')) {
+    const secCode = nextSectionLetter();
+    const obScores = filteredScores.filter((w) => (w.division || 'OB') === 'OB' && w.evaluationType !== 'PLH_4');
+    const plhScores = filteredScores.filter((w) => w.division === 'PLH' || w.evaluationType === 'PLH_4');
+
+    let criteriaHtml = '';
+
+    if (division !== 'PLH' && (obScores.length > 0 || division === 'OB')) {
+      criteriaHtml += `
+        <div style="font-size: 9.5px; font-weight: 800; color: #0f172a; margin: 4px 0;">
+          15 Kriteria Standar Kebersihan Divisi OB (${obScores.length} Evaluasi)
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 5%;">No</th>
+              <th style="width: 45%;">Kriteria / Kategori Kebersihan OB</th>
+              <th style="width: 17%; text-align: center;">Rata-rata Kordinator</th>
+              <th style="width: 17%; text-align: center;">Rata-rata Gabungan</th>
+              <th style="width: 16%;">Status Standar</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${EVALUATION_CATEGORIES.map((cat, idx) => {
+              const kordCatVals = obScores
+                .map((w) => w.kordinatorCategoryScores?.[cat] ?? (w.evaluatorRole !== 'kepala_unit' ? w.categoryScores?.[cat] : undefined))
+                .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+              const allCatVals = obScores
+                .map((w) => w.categoryScores?.[cat])
+                .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+              const avgK = kordCatVals.length > 0 ? kordCatVals.reduce((a, b) => a + b, 0) / kordCatVals.length : null;
+              const avgAll = allCatVals.length > 0 ? allCatVals.reduce((a, b) => a + b, 0) / allCatVals.length : null;
+              const pred = avgAll !== null ? getPredikatInfo(avgAll) : null;
+              return `
+                <tr>
+                  <td style="text-align: center; font-weight: 700;">${idx + 1}</td>
+                  <td style="font-weight: 700; color: #0f172a;">${escapeHtml(cat)}</td>
+                  <td style="text-align: center; font-weight: 800; color: #1d4ed8;">${avgK !== null ? avgK.toFixed(2) : '—'}</td>
+                  <td style="text-align: center; font-weight: 800; color: #047857;">${avgAll !== null ? avgAll.toFixed(2) : '—'}</td>
+                  <td>${pred ? `<span class="badge ${pred.badge}" style="font-size: 7.5px;">${pred.label}</span>` : '<span style="color: #94a3b8;">Belum dinilai</span>'}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    if (division !== 'OB' && (plhScores.length > 0 || division === 'PLH')) {
+      criteriaHtml += `
+        <div style="font-size: 9.5px; font-weight: 800; color: #065f46; margin: 8px 0 4px 0;">
+          4 Kriteria Evaluasi Kordinator Divisi PLH (${plhScores.length} Evaluasi)
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 6%;">No</th>
+              <th style="width: 52%;">Kriteria Kinerja Lapangan PLH</th>
+              <th style="width: 22%; text-align: center;">Rata-rata Nilai Kordinator</th>
+              <th style="width: 20%;">Status Standar</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${PLH_EVALUATION_CATEGORIES.map((cat, idx) => {
+              const vals = plhScores
+                .map((w) => w.categoryScores?.[cat] ?? w.kordinatorCategoryScores?.[cat])
+                .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+              const avg = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+              const pred = avg !== null ? getPredikatInfo(avg) : null;
+              return `
+                <tr>
+                  <td style="text-align: center; font-weight: 700;">${idx + 1}</td>
+                  <td style="font-weight: 700; color: #0f172a;">${escapeHtml(cat)}</td>
+                  <td style="text-align: center; font-weight: 800; color: #047857;">${avg !== null ? avg.toFixed(2) : '—'}</td>
+                  <td>${pred ? `<span class="badge ${pred.badge}" style="font-size: 7.5px;">${pred.label}</span>` : '<span style="color: #94a3b8;">Belum dinilai</span>'}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    if (!criteriaHtml) {
+      criteriaHtml = `<div style="padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; color: #64748b; text-align: center;">Belum ada rincian evaluasi kategori pada periode & filter ini.</div>`;
+    }
+
+    partsHtml.push(`
+      <div style="margin-top: 16px;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 8px 0; text-transform: uppercase; border-left: 4px solid #6366f1; padding-left: 8px;">
+          ${secCode}. RATA-RATA NILAI PER KATEGORI SOP & KRITERIA PENILAIAN
+        </h4>
+        ${criteriaHtml}
+      </div>
+    `);
+  }
+
+  // SECTION: Work Order Tugas
+  if (sectionSet.has('work_order')) {
+    const secCode = nextSectionLetter();
+    partsHtml.push(`
+      <div style="margin-top: 16px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+          <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0; text-transform: uppercase; border-left: 4px solid #059669; padding-left: 8px;">
+            ${secCode}. RINCIAN REALISASI WORK ORDER TUGAS (${woData.displayedItems.length} ITEM)
+          </h4>
+          <span style="font-size: 9px; font-weight: 700; color: #047857;">
+            Realisasi: ${woData.percentDone}% (${woData.finishedTasks}/${woData.totalAssigned}) • Foto Drive: ${woData.withPhotos}
+          </span>
+        </div>
+        ${renderWorkOrderTableHtml(woData.displayedItems)}
+      </div>
+    `);
+  }
+
+  // SECTION: Job Bareng & Tugas Insidental
+  if (sectionSet.has('job_bareng')) {
+    const secCode = nextSectionLetter();
+    partsHtml.push(`
+      <div style="margin-top: 16px;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 8px 0; text-transform: uppercase; border-left: 4px solid #d97706; padding-left: 8px;">
+          ${secCode}. REKAP JOB BARENG & TUGAS INSIDENTAL (${filteredJobBareng.length} KEGIATAN)
+        </h4>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 4%;">No</th>
+              <th style="width: 12%;">Tanggal</th>
+              <th style="width: 26%;">Judul & Uraian Kegiatan</th>
+              <th style="width: 13%;">Jenis & Divisi</th>
+              <th style="width: 14%;">Unit / Area Target</th>
+              <th style="width: 11%;">Status</th>
+              <th style="width: 20%;">Partisipasi & Petugas Selesai</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              filteredJobBareng.length === 0
+                ? `<tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 15px;">Tidak ada data Job Bareng / Tugas Insidental pada periode & filter ini.</td></tr>`
+                : filteredJobBareng
+                    .map((jb, idx) => {
+                      const joinedNames = jb.participantNames || [];
+                      const doneNames = jb.completedUserNames || [];
+                      return `
+                <tr>
+                  <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
+                  <td style="vertical-align: top;">
+                    <div style="font-weight: 700; color: #0f172a; font-size: 9px;">${formatJakartaDisplayDate(normalizeDateString(jb.date) || jb.date)}</div>
+                    ${jb.timeTarget ? `<div style="font-size: 8px; color: #64748b;">${escapeHtml(jb.timeTarget)}</div>` : ''}
+                  </td>
+                  <td style="vertical-align: top;">
+                    <div style="font-weight: 800; color: #0f172a;">${escapeHtml(jb.title)}</div>
+                    ${jb.description ? `<div style="font-size: 8px; color: #475569; margin-top: 2px;">${escapeHtml(jb.description)}</div>` : ''}
+                  </td>
+                  <td style="vertical-align: top;">
+                    <span class="badge ${jb.taskType === 'insidental' ? 'badge-urgent' : 'badge-vendor'}" style="font-size: 7.5px;">
+                      ${jb.taskType === 'insidental' ? 'Insidental' : 'Job Bareng'}
+                    </span>
+                    <div style="font-size: 8px; font-weight: 700; color: #334155; margin-top: 2px;">Divisi: ${escapeHtml(jb.division || 'Semua')}</div>
+                  </td>
+                  <td style="vertical-align: top;">
+                    <div style="font-weight: 700; color: #0f172a;">${escapeHtml(jb.targetUnit)}</div>
+                    ${jb.targetArea ? `<div style="font-size: 8px; color: #047857;">${escapeHtml(jb.targetArea)}</div>` : ''}
+                  </td>
+                  <td style="vertical-align: top;">
+                    <span class="badge ${jb.status === 'Selesai' ? 'badge-low' : jb.status === 'Aktif' ? 'badge-completed' : 'badge-urgent'}" style="font-size: 7.5px;">
+                      ${escapeHtml(jb.status)}
+                    </span>
+                  </td>
+                  <td style="vertical-align: top; font-size: 8px;">
+                    <div><strong>Hadir:</strong> ${joinedNames.length} • <strong>Selesai:</strong> ${doneNames.length}</div>
+                    ${
+                      doneNames.length > 0
+                        ? `<div style="color: #065f46; margin-top: 2px;">✓ ${escapeHtml(doneNames.join(', '))}</div>`
+                        : joinedNames.length > 0
+                        ? `<div style="color: #475569; margin-top: 2px;">Peserta: ${escapeHtml(joinedNames.join(', '))}</div>`
+                        : jb.assignedUserNames && jb.assignedUserNames.length > 0
+                        ? `<div style="color: #64748b; margin-top: 2px;">Ditugaskan: ${escapeHtml(jb.assignedUserNames.join(', '))}</div>`
+                        : ''
+                    }
+                  </td>
+                </tr>
+              `;
+                    })
+                    .join('')
+            }
+          </tbody>
+        </table>
+      </div>
+    `);
+  }
+
+  // SECTION: Inspeksi Silang (Peer Inspection)
+  if (sectionSet.has('inspeksi_silang')) {
+    const secCode = nextSectionLetter();
+    partsHtml.push(`
+      <div style="margin-top: 16px;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 8px 0; text-transform: uppercase; border-left: 4px solid #0284c7; padding-left: 8px;">
+          ${secCode}. LAPORAN INSPEKSI SILANG / PEER INSPECTION (${filteredPeerInspections.length} DATA)
+        </h4>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 4%;">No</th>
+              <th style="width: 13%;">Tanggal</th>
+              <th style="width: 18%;">Target Petugas & Unit</th>
+              <th style="width: 16%;">Inspektor</th>
+              <th style="width: 15%;">Area Diperiksa</th>
+              <th style="width: 14%;">Status Temuan</th>
+              <th style="width: 20%;">Checklist & Catatan</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              filteredPeerInspections.length === 0
+                ? `<tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 15px;">Tidak ada data inspeksi silang pada periode & filter ini.</td></tr>`
+                : filteredPeerInspections
+                    .map((pi, idx) => {
+                      const passedCount = (pi.checklistItems || []).filter((c) => c.passed).length;
+                      const totalChecklist = (pi.checklistItems || []).length;
+                      const isTemuan = pi.status === 'Ada Temuan / Perlu Perbaikan';
+                      return `
+                <tr>
+                  <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
+                  <td style="vertical-align: top; font-weight: 700; font-size: 9px;">${formatJakartaDisplayDate(normalizeDateString(pi.date || pi.timestamp) || pi.date)}</td>
+                  <td style="vertical-align: top;">
+                    <div style="font-weight: 800; color: #0f172a;">${escapeHtml(pi.targetUserName)}</div>
+                    <div style="font-size: 8px; color: #64748b;">${escapeHtml(pi.division || 'OB')} • ${escapeHtml(pi.targetUnit)}</div>
+                  </td>
+                  <td style="vertical-align: top;">
+                    <div style="font-weight: 700; color: #334155;">${escapeHtml(pi.inspectorName)}</div>
+                    <div style="font-size: 8px; color: #64748b;">Unit ${escapeHtml(pi.inspectorUnit)}</div>
+                  </td>
+                  <td style="vertical-align: top; font-weight: 600;">${escapeHtml(pi.area)}</td>
+                  <td style="vertical-align: top;">
+                    <span class="badge ${isTemuan ? 'badge-urgent' : 'badge-low'}" style="font-size: 7.5px;">
+                      ${escapeHtml(pi.status || 'Sesuai Standar')}
+                    </span>
+                  </td>
+                  <td style="vertical-align: top; font-size: 8.5px;">
+                    ${totalChecklist > 0 ? `<div style="font-weight: 700; color: #0f172a;">Checklist: ${passedCount}/${totalChecklist} Lolos</div>` : ''}
+                    ${pi.notes ? `<div style="color: #475569; font-style: italic; margin-top: 2px;">"${escapeHtml(pi.notes)}"</div>` : ''}
+                    ${pi.photoUrl ? `<a href="${getGoogleDriveViewLink(pi.photoUrl)}" target="_blank" style="font-size: 7.5px; color: #0284c7; text-decoration: underline; font-weight: 700;">🔗 Foto Temuan</a>` : ''}
+                  </td>
+                </tr>
+              `;
+                    })
+                    .join('')
+            }
+          </tbody>
+        </table>
+      </div>
+    `);
+  }
+
+  // SECTION: Rekap Dinas Luar
+  if (sectionSet.has('dinas_luar')) {
+    const secCode = nextSectionLetter();
+    partsHtml.push(`
+      <div style="margin-top: 16px;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 8px 0; text-transform: uppercase; border-left: 4px solid #0ea5e9; padding-left: 8px;">
+          ${secCode}. REKAPITULASI PENGAJUAN DINAS LUAR (${filteredDinas.length} PENGAJUAN)
+        </h4>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 4%;">No</th>
+              <th style="width: 13%;">Tanggal</th>
+              <th style="width: 20%;">Nama Petugas & Unit</th>
+              <th style="width: 18%;">Tujuan Dinas</th>
+              <th style="width: 25%;">Alasan / Keperluan</th>
+              <th style="width: 10%;">Status</th>
+              <th style="width: 10%;">Diproses Oleh</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              filteredDinas.length === 0
+                ? `<tr><td colspan="7" style="text-align: center; color: #94a3b8; padding: 15px;">Tidak ada pengajuan dinas luar pada periode & filter ini.</td></tr>`
+                : filteredDinas
+                    .map(
+                      (dr, idx) => `
+                <tr>
+                  <td style="text-align: center; font-weight: 700;">${idx + 1}</td>
+                  <td style="font-weight: 700; font-size: 9px;">${formatJakartaDisplayDate(normalizeDateString(dr.date) || dr.date)}</td>
+                  <td>
+                    <div style="font-weight: 800; color: #0f172a;">${escapeHtml(dr.userName)}</div>
+                    <div style="font-size: 8px; color: #64748b;">${escapeHtml(dr.division || 'OB')} • ${escapeHtml(dr.unit)}</div>
+                  </td>
+                  <td style="font-weight: 700; color: #0f172a;">${escapeHtml(dr.destination)}</td>
+                  <td style="font-size: 8.5px; color: #334155;">${escapeHtml(dr.reason)}</td>
+                  <td>
+                    <span class="badge ${dr.status === 'Disetujui' ? 'badge-low' : dr.status === 'Pending' ? 'badge-medium' : 'badge-urgent'}" style="font-size: 7.5px;">
+                      ${escapeHtml(dr.status)}
+                    </span>
+                  </td>
+                  <td style="font-size: 8px; color: #475569;">${escapeHtml(dr.approvedByName || '-')}</td>
+                </tr>
+              `
+                    )
+                    .join('')
+            }
+          </tbody>
+        </table>
+      </div>
+    `);
+  }
+
+  // SECTION: Monitoring Pohon PLH
+  if (sectionSet.has('pohon_plh')) {
+    const secCode = nextSectionLetter();
+    partsHtml.push(`
+      <div style="margin-top: 16px;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0 0 8px 0; text-transform: uppercase; border-left: 4px solid #15803d; padding-left: 8px;">
+          ${secCode}. RINGKASAN MONITORING & WORK ORDER POHON PLH (${filteredTrees.length} POHON)
+        </h4>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 4%;">No</th>
+              <th style="width: 24%;">Nama Pohon & Area</th>
+              <th style="width: 14%;">Kondisi Terkini</th>
+              <th style="width: 18%;">Tindakan & Pelaksana</th>
+              <th style="width: 18%;">Pengecekan Terakhir</th>
+              <th style="width: 22%;">Status Tahapan Periode</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              filteredTrees.length === 0
+                ? `<tr><td colspan="6" style="text-align: center; color: #94a3b8; padding: 15px;">Tidak ada data monitoring pohon PLH sesuai filter.</td></tr>`
+                : filteredTrees
+                    .map((ord, idx) => {
+                      const stages = getTreePeriodicStatusStages(ord, ord.inspectionHistory || []);
+                      return `
+                <tr>
+                  <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
+                  <td style="vertical-align: top;">
+                    <div style="font-weight: 800; color: #0f172a;">${escapeHtml(ord.treeName)}</div>
+                    <div style="font-size: 8px; color: #047857; font-weight: 700;">${escapeHtml(ord.area)}</div>
+                  </td>
+                  <td style="vertical-align: top; font-weight: 700; color: ${ord.condition === 'Normal / Sehat' ? '#047857' : '#b45309'};">
+                    ${escapeHtml(ord.condition)}
+                  </td>
+                  <td style="vertical-align: top; font-size: 8.5px;">
+                    <div style="font-weight: 700;">${escapeHtml(ord.treatmentNeeded)}</div>
+                    <span class="badge ${ord.handlerType === 'Vendor Luar' ? 'badge-vendor' : 'badge-internal'}" style="font-size: 7.5px; margin-top: 2px;">${escapeHtml(ord.handlerType)}</span>
+                  </td>
+                  <td style="vertical-align: top; font-size: 8.5px;">
+                    <div><strong>Tgl:</strong> ${ord.lastCheckedDate ? formatJakartaDisplayDate(ord.lastCheckedDate) : '-'}</div>
+                    <div><strong>Oleh:</strong> ${escapeHtml(sanitizePlhStaffName(ord.lastCheckedByName || ord.assignedStaffName, ord.area) || '-')}</div>
+                  </td>
+                  <td style="vertical-align: top;">
+                    <div style="display: flex; flex-direction: column; gap: 3px;">
+                      ${stages
+                        .map(
+                          (st) => `
+                        <div style="background: ${st.badgeBg}; border: 1px solid ${st.badgeBorder}; border-radius: 4px; padding: 2px 4px;">
+                          <div style="font-size: 7.5px; font-weight: 800; color: ${st.badgeText};">${st.badgeLabel}</div>
+                          <div style="font-size: 6.5px; color: #475569;">${st.periodLabel}${st.dateText ? ` • ${st.dateText}` : ''}</div>
+                        </div>
+                      `
+                        )
+                        .join('')}
+                    </div>
+                  </td>
+                </tr>
+              `;
+                    })
+                    .join('')
+            }
+          </tbody>
+        </table>
+      </div>
+    `);
+  }
+
+  return `
+    <!DOCTYPE html>
+    <html lang="id">
+    <head>
+      <meta charset="UTF-8">
+      <title>${escapeHtml(docHeading)} - ${division === 'OB' ? 'OB & OG' : division}</title>
+      ${getPrintStyles()}
+    </head>
+    <body>
+      ${getLazuardiLetterhead(divisionText, docHeading, docNumber)}
+
+      <!-- Meta Summary Box -->
+      <div class="meta-box">
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="meta-label">Divisi Sasaran:</span>
+            <span class="meta-value" style="color: #047857; font-size: 11px; font-weight: 800;">${divisionText}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Periode Laporan:</span>
+            <span class="meta-value" style="color: #0284c7; font-weight: 700;">${escapeHtml(woData.periodText)}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Unit / Area Terpilih:</span>
+            <span class="meta-value">${escapeHtml(unitFilter || 'Semua Unit / Area')}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Petugas Terpilih:</span>
+            <span class="meta-value" style="color: #047857;">${escapeHtml(selectedStaffSummary)}</span>
+          </div>
+          <div class="meta-item" style="grid-column: span 2;">
+            <span class="meta-label">Konten Laporan Dipilih:</span>
+            <span class="meta-value" style="font-size: 9.5px; color: #1e293b;">
+              ${sections.map((s) => sectionLabelsMap[s] || s).join(' • ')}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      ${partsHtml.join('\n')}
+
+      <!-- Tanda Tangan Resmi Yayasan Lazuardi FM -->
+      <div class="signature-grid" style="grid-template-columns: repeat(3, 1fr); margin-top: 32px; page-break-inside: avoid;">
+        <div>
+          <div style="font-size: 9px; color: #64748b; font-weight: 700;">DICETAK OLEH ADMIN / UNIT</div>
+          <div class="signature-box">
+            <strong>${escapeHtml(options.generatedByName || 'Admin Facility Management')}</strong><br/>
+            <span style="font-size: 8.5px; color: #64748b;">Tanggal: ${formatJakartaDisplayDate(getJakartaDateString())}</span>
           </div>
         </div>
         <div>
