@@ -2452,7 +2452,7 @@ export const GoogleSheetsService = {
             const sep = syncConfig.webAppUrl.includes('?') ? '&' : '?';
             const queryParams = wantsFull
               ? 'all=true&action=getAllFull'
-              : `limit=${options?.limit ?? 1500}`;
+              : `limit=${options?.limit ?? 400}`;
             const pullUrl = `${syncConfig.webAppUrl}${sep}${queryParams}`;
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), wantsFull ? 45000 : 25000);
@@ -2691,6 +2691,14 @@ export const GoogleSheetsService = {
               }
             }
 
+            const allUsersList = StorageService.getUsers();
+            const usersById = new Map<string, User>();
+            const usersByName = new Map<string, User>();
+            for (const u of allUsersList) {
+              if (u.id) usersById.set(u.id, u);
+              if (u.name) usersByName.set(u.name.trim().toLowerCase(), u);
+            }
+
             const parsedLogs: TaskLog[] = (rLogs || [])
               .filter((row: any[]) => row && row.length > 0 && row[0])
               .map((row: any[], i: number) => {
@@ -2752,7 +2760,9 @@ export const GoogleSheetsService = {
                 if (rawDivCol === 'PLH' || rawDivCol === 'OB') {
                   resolvedDivision = rawDivCol;
                 } else {
-                  const matchedUser = StorageService.getUsers().find((u) => u.id === row[3] || u.name === row[4]);
+                  const matchedUser =
+                    (row[3] ? usersById.get(String(row[3])) : undefined) ||
+                    (row[4] ? usersByName.get(String(row[4]).trim().toLowerCase()) : undefined);
                   if (matchedUser && matchedUser.division) {
                     resolvedDivision = matchedUser.division;
                   } else if (String(row[4] || '').toUpperCase().includes('PLH') || String(resolvedTaskTitle || '').toUpperCase().includes('PLH')) {

@@ -961,6 +961,9 @@ export const SEED_ADHOC_TASKS: AdhocDailyTask[] = [];
 
 // In-memory active read/write cache to eliminate repeated JSON.parse overhead
 const memoryFallbackCache = new Map<string, any>();
+// Track keys whose in-memory arrays have already passed sanitization/normalization
+const sanitizedCacheKeys = new Set<string>();
+let lastTreeMondaySanitized = '';
 
 // Storage Helper Functions with in-memory caching for maximum speed
 export const getStoredItem = <T>(key: string, defaultValue: T): T => {
@@ -1070,16 +1073,21 @@ const freeLocalStorageSpace = () => {
   }
 };
 
-// Immediately execute cleanup on startup to prune old heavy photos
-try {
-  freeLocalStorageSpace();
-} catch (e) {
-  // ignore
+// Defer non-critical photo cleanup on startup so initial UI render stays instant
+if (typeof window !== 'undefined') {
+  setTimeout(() => {
+    try {
+      freeLocalStorageSpace();
+    } catch {
+      // ignore
+    }
+  }, 1500);
 }
 
 export const setStoredItem = <T>(key: string, value: T): void => {
   // Always update in-memory cache instantly for zero latency
   memoryFallbackCache.set(key, value);
+  sanitizedCacheKeys.delete(key);
 
   try {
     if (typeof localStorage !== 'undefined') {
@@ -1101,6 +1109,7 @@ export const setStoredItem = <T>(key: string, value: T): void => {
 
 export const removeStoredItem = (key: string): void => {
   memoryFallbackCache.delete(key);
+  sanitizedCacheKeys.delete(key);
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(key);
@@ -1146,10 +1155,14 @@ export function parseSafeTimestamp(dateStr?: string, timeStr?: string): number {
 // Storage Service API
 export const StorageService = {
   getUsers: (): User[] => {
+    if (sanitizedCacheKeys.has(STORAGE_KEYS.USERS) && memoryFallbackCache.has(STORAGE_KEYS.USERS)) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.USERS) as User[])];
+    }
     const users = getStoredItem<User[]>(STORAGE_KEYS.USERS, SEED_USERS);
     if (!users || users.length === 0) {
       setStoredItem(STORAGE_KEYS.USERS, SEED_USERS);
-      return SEED_USERS;
+      sanitizedCacheKeys.add(STORAGE_KEYS.USERS);
+      return [...SEED_USERS];
     }
     // Clean up old legacy mock users with outdated dummy IDs
     const legacyDummyUserIds = new Set([
@@ -1305,8 +1318,11 @@ export const StorageService = {
 
     if (needsResave) {
       setStoredItem(STORAGE_KEYS.USERS, updatedUsers);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.USERS, updatedUsers);
     }
-    return updatedUsers;
+    sanitizedCacheKeys.add(STORAGE_KEYS.USERS);
+    return [...updatedUsers];
   },
   saveUsers: (users: User[]): void => {
     let list = [...(users || [])];
@@ -1375,10 +1391,14 @@ export const StorageService = {
   },
 
   getMasterTasks: (): MasterTask[] => {
+    if (sanitizedCacheKeys.has(STORAGE_KEYS.MASTER_TASKS) && memoryFallbackCache.has(STORAGE_KEYS.MASTER_TASKS)) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.MASTER_TASKS) as MasterTask[])];
+    }
     const rawTasks = getStoredItem<MasterTask[]>(STORAGE_KEYS.MASTER_TASKS, ALL_INITIAL_MASTER_TASKS);
     if (!rawTasks || rawTasks.length === 0) {
       setStoredItem(STORAGE_KEYS.MASTER_TASKS, ALL_INITIAL_MASTER_TASKS);
-      return ALL_INITIAL_MASTER_TASKS;
+      sanitizedCacheKeys.add(STORAGE_KEYS.MASTER_TASKS);
+      return [...ALL_INITIAL_MASTER_TASKS];
     }
 
     // Bersihkan task dummy PLH lama (mt-plh-pr-*, mt-plh-at-*, mt-plh-co-*, mt-plh-wk-*, mt-plh-mo-*)
@@ -1425,8 +1445,11 @@ export const StorageService = {
 
     if (hasUpdated) {
       setStoredItem(STORAGE_KEYS.MASTER_TASKS, normalizedTasks);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.MASTER_TASKS, normalizedTasks);
     }
-    return normalizedTasks;
+    sanitizedCacheKeys.add(STORAGE_KEYS.MASTER_TASKS);
+    return [...normalizedTasks];
   },
   saveMasterTasks: (tasks: MasterTask[]): void => {
     setStoredItem(STORAGE_KEYS.MASTER_TASKS, tasks || []);
@@ -1466,6 +1489,9 @@ export const StorageService = {
   },
 
   getTaskLogs: (): TaskLog[] => {
+    if (sanitizedCacheKeys.has(STORAGE_KEYS.TASK_LOGS) && memoryFallbackCache.has(STORAGE_KEYS.TASK_LOGS)) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.TASK_LOGS) as TaskLog[])];
+    }
     const logs = getStoredItem<TaskLog[]>(STORAGE_KEYS.TASK_LOGS, []);
     const cleanLogs = (logs || []).filter(
       (l) => !l.id.startsWith('tl-today-') && !l.id.startsWith('tl-00')
@@ -1486,8 +1512,11 @@ export const StorageService = {
     });
     if (modified) {
       setStoredItem(STORAGE_KEYS.TASK_LOGS, sanitizedLogs);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.TASK_LOGS, sanitizedLogs);
     }
-    return sanitizedLogs;
+    sanitizedCacheKeys.add(STORAGE_KEYS.TASK_LOGS);
+    return [...sanitizedLogs];
   },
   saveTaskLogs: (logs: TaskLog[]): void => {
     setStoredItem(STORAGE_KEYS.TASK_LOGS, logs);
@@ -1646,6 +1675,9 @@ export const StorageService = {
   },
 
   getJobBareng: (): JobBareng[] => {
+    if (sanitizedCacheKeys.has(STORAGE_KEYS.JOB_BARENG) && memoryFallbackCache.has(STORAGE_KEYS.JOB_BARENG)) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.JOB_BARENG) as JobBareng[])];
+    }
     const jobs = getStoredItem<JobBareng[]>(STORAGE_KEYS.JOB_BARENG, []);
     const dummyIds = new Set(['jb-001', 'jb-plh-001', 'jb-dummy', 'jb-test']);
     const isKhoirunisa = (n?: string) => {
@@ -1686,8 +1718,11 @@ export const StorageService = {
 
     if (cleanJobs.length !== (jobs || []).length) {
       setStoredItem(STORAGE_KEYS.JOB_BARENG, cleanJobs);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.JOB_BARENG, cleanJobs);
     }
-    return cleanJobs;
+    sanitizedCacheKeys.add(STORAGE_KEYS.JOB_BARENG);
+    return [...cleanJobs];
   },
   saveJobBareng: (jobs: JobBareng[]): void => {
     setStoredItem(STORAGE_KEYS.JOB_BARENG, jobs || []);
@@ -1760,12 +1795,18 @@ export const StorageService = {
   },
 
   getDinasRequests: (): DinasRequest[] => {
+    if (sanitizedCacheKeys.has(STORAGE_KEYS.DINAS_REQUESTS) && memoryFallbackCache.has(STORAGE_KEYS.DINAS_REQUESTS)) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.DINAS_REQUESTS) as DinasRequest[])];
+    }
     const reqs = getStoredItem<DinasRequest[]>(STORAGE_KEYS.DINAS_REQUESTS, []);
     const cleanReqs = (reqs || []).filter((r) => r.id !== 'dn-001');
     if (cleanReqs.length !== (reqs || []).length) {
       setStoredItem(STORAGE_KEYS.DINAS_REQUESTS, cleanReqs);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.DINAS_REQUESTS, cleanReqs);
     }
-    return cleanReqs;
+    sanitizedCacheKeys.add(STORAGE_KEYS.DINAS_REQUESTS);
+    return [...cleanReqs];
   },
   saveDinasRequests: (requests: DinasRequest[]): void => {
     setStoredItem(STORAGE_KEYS.DINAS_REQUESTS, requests);
@@ -1794,12 +1835,18 @@ export const StorageService = {
   },
 
   getPeerInspections: (): PeerInspection[] => {
+    if (sanitizedCacheKeys.has(STORAGE_KEYS.PEER_INSPECTIONS) && memoryFallbackCache.has(STORAGE_KEYS.PEER_INSPECTIONS)) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.PEER_INSPECTIONS) as PeerInspection[])];
+    }
     const list = getStoredItem<PeerInspection[]>(STORAGE_KEYS.PEER_INSPECTIONS, []);
     const cleanList = (list || []).filter((p) => p.id !== 'pi-001' && p.id !== 'pi-002');
     if (cleanList.length !== (list || []).length) {
       setStoredItem(STORAGE_KEYS.PEER_INSPECTIONS, cleanList);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.PEER_INSPECTIONS, cleanList);
     }
-    return cleanList;
+    sanitizedCacheKeys.add(STORAGE_KEYS.PEER_INSPECTIONS);
+    return [...cleanList];
   },
   savePeerInspections: (inspections: PeerInspection[]): void => {
     setStoredItem(STORAGE_KEYS.PEER_INSPECTIONS, inspections);
@@ -1828,12 +1875,18 @@ export const StorageService = {
   },
 
   getWeeklyScores: (): WeeklyScore[] => {
+    if (sanitizedCacheKeys.has(STORAGE_KEYS.WEEKLY_SCORES) && memoryFallbackCache.has(STORAGE_KEYS.WEEKLY_SCORES)) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.WEEKLY_SCORES) as WeeklyScore[])];
+    }
     const list = getStoredItem<WeeklyScore[]>(STORAGE_KEYS.WEEKLY_SCORES, []);
     const cleanList = (list || []).filter((w) => !w.id.startsWith('ws-00'));
     if (cleanList.length !== (list || []).length) {
       setStoredItem(STORAGE_KEYS.WEEKLY_SCORES, cleanList);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.WEEKLY_SCORES, cleanList);
     }
-    return cleanList;
+    sanitizedCacheKeys.add(STORAGE_KEYS.WEEKLY_SCORES);
+    return [...cleanList];
   },
   saveWeeklyScores: (scores: WeeklyScore[]): void => {
     setStoredItem(STORAGE_KEYS.WEEKLY_SCORES, scores);
@@ -2046,6 +2099,14 @@ export const StorageService = {
 
   // Tree Work Orders (Murni bersumber dari database Google Sheet WorkOrder_Pohon)
   getTreeWorkOrders: (): TreeWorkOrder[] => {
+    const currentMonday = getMondayOfWeek();
+    if (
+      sanitizedCacheKeys.has(STORAGE_KEYS.TREE_WORK_ORDERS) &&
+      lastTreeMondaySanitized === currentMonday &&
+      memoryFallbackCache.has(STORAGE_KEYS.TREE_WORK_ORDERS)
+    ) {
+      return [...(memoryFallbackCache.get(STORAGE_KEYS.TREE_WORK_ORDERS) as TreeWorkOrder[])];
+    }
     const rawList = getStoredItem<TreeWorkOrder[]>(STORAGE_KEYS.TREE_WORK_ORDERS, SEED_TREE_WORK_ORDERS);
     const list = rawList && rawList.length > 0 ? rawList : SEED_TREE_WORK_ORDERS;
     if (!list || list.length === 0) {
@@ -2187,7 +2248,6 @@ export const StorageService = {
       // Jika pohon terakhir dicek sebelum hari Senin minggu berjalan (lastCheckedDate < currentMonday):
       // - Pohon Normal / Selesai: checkStatusToday otomatis kembali menjadi 'Belum Dicek'.
       // - Pohon Butuh Penanganan: foto sebelum & status penanganan tetap dipertahankan, siap diperbarui progresnya.
-      const currentMonday = getMondayOfWeek();
       const isUnderTreatment =
         (ord.status === 'Perlu Penanganan' ||
          ord.treatmentStatus === 'Belum Ditangani' ||
@@ -2240,8 +2300,12 @@ export const StorageService = {
 
     if (modified) {
       setStoredItem(STORAGE_KEYS.TREE_WORK_ORDERS, enriched);
+    } else {
+      memoryFallbackCache.set(STORAGE_KEYS.TREE_WORK_ORDERS, enriched);
     }
-    return enriched;
+    sanitizedCacheKeys.add(STORAGE_KEYS.TREE_WORK_ORDERS);
+    lastTreeMondaySanitized = currentMonday;
+    return [...enriched];
   },
   saveTreeWorkOrders: (orders: TreeWorkOrder[]): void => {
     setStoredItem(STORAGE_KEYS.TREE_WORK_ORDERS, orders || []);

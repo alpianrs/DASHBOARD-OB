@@ -81,8 +81,6 @@ export default function App() {
 
   // Initial state check on mount & Background 2-Way Sync
   useEffect(() => {
-    refreshAllStateFromStorage();
-
     // Auto pull & connect to Google Sheets in background on initial load
     setIsConnectingSheet(true);
     GoogleSheetsService.pullFromSheets()

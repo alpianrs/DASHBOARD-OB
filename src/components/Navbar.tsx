@@ -28,42 +28,22 @@ interface NavbarProps {
   initialSyncDone?: boolean;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({
-  activeUser,
-  onSwitchUser,
-  onLogout,
-  syncConfig,
-  onOpenSyncModal,
-  onOpenDinasModal,
-  onOpenPeerInspectionModal,
-  onQuickPull,
-  isConnectingSheet = false,
-  initialSyncDone = false,
-}) => {
+const NavbarClockSection: React.FC<{
+  activeUserRole: User['role'];
+  onOpenDinasModal: () => void;
+  onOpenPeerInspectionModal: () => void;
+}> = React.memo(({ activeUserRole, onOpenDinasModal, onOpenPeerInspectionModal }) => {
   const [currentTime, setCurrentTime] = useState<string>('');
   const [currentDateStr, setCurrentDateStr] = useState<string>('');
   const [isPreReadinessTime, setIsPreReadinessTime] = useState<boolean>(true);
   const [hoursLeftPR, setHoursLeftPR] = useState<string>('');
-  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-
-  const handleQuickRefresh = async () => {
-    if (!onQuickPull || isRefreshing) return;
-    try {
-      setIsRefreshing(true);
-      await onQuickPull();
-    } finally {
-      setTimeout(() => setIsRefreshing(false), 600);
-    }
-  };
 
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      // Format WIB Time
       const timeStr = now.toLocaleTimeString('id-ID', {
         hour: '2-digit',
         minute: '2-digit',
-        second: '2-digit',
       });
       const dateStr = now.toLocaleDateString('id-ID', {
         weekday: 'long',
@@ -76,7 +56,6 @@ export const Navbar: React.FC<NavbarProps> = ({
       setCurrentDateStr(dateStr);
 
       const hours = now.getHours();
-      // Pre-Readiness is 00:00 - 09:00
       if (hours < 9) {
         setIsPreReadinessTime(true);
         const minsLeft = (8 - hours) * 60 + (60 - now.getMinutes());
@@ -90,9 +69,81 @@ export const Navbar: React.FC<NavbarProps> = ({
     };
 
     updateTime();
-    const interval = setInterval(updateTime, 1000);
+    const interval = setInterval(updateTime, 15000);
     return () => clearInterval(interval);
   }, []);
+
+  return (
+    <div className="bg-slate-50/80 border-t border-slate-200/80 px-3 sm:px-6 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2 text-slate-600 font-medium">
+        <div className="flex items-center gap-1.5 bg-white px-2.5 py-0.5 rounded-lg border border-slate-200/80 shadow-2xs">
+          <Clock className="w-3.5 h-3.5 text-slate-500" />
+          <span>
+            {currentDateStr}, <strong className="text-slate-900">{currentTime} WIB</strong>
+          </span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 flex-wrap">
+        {isPreReadinessTime ? (
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-800 font-semibold text-[11px] shadow-2xs">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+            <span>Pre-Readiness (00:00 - 09:00)</span>
+            <span className="text-emerald-600 font-normal">({hoursLeftPR})</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200/80 text-sky-900 font-semibold text-[11px] shadow-2xs">
+            <Clock className="w-3 h-3 text-sky-600" />
+            <span>Clock Out Period (09:00 - 23:59)</span>
+            <span className="text-sky-700 font-normal">Pre-Readiness Ditutup</span>
+          </div>
+        )}
+
+        {activeUserRole === 'user' && (
+          <button
+            onClick={onOpenDinasModal}
+            className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold text-[11px] transition-all cursor-pointer shadow-2xs active:scale-98"
+          >
+            + Izin Dinas Luar
+          </button>
+        )}
+
+        {activeUserRole === 'kordinator' && (
+          <button
+            onClick={onOpenPeerInspectionModal}
+            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white border border-slate-800 font-semibold text-[11px] transition-all cursor-pointer shadow-2xs active:scale-98"
+          >
+            + Inspeksi Unit & Evaluasi
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export const Navbar: React.FC<NavbarProps> = React.memo(({
+  activeUser,
+  onSwitchUser,
+  onLogout,
+  syncConfig,
+  onOpenSyncModal,
+  onOpenDinasModal,
+  onOpenPeerInspectionModal,
+  onQuickPull,
+  isConnectingSheet = false,
+  initialSyncDone = false,
+}) => {
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+
+  const handleQuickRefresh = async () => {
+    if (!onQuickPull || isRefreshing) return;
+    try {
+      setIsRefreshing(true);
+      await onQuickPull();
+    } finally {
+      setTimeout(() => setIsRefreshing(false), 600);
+    }
+  };
 
   const getRoleBadge = (user: User) => {
     const isPlh = user.division === 'PLH' || user.username.includes('plh') || user.name.includes('PLH');
@@ -138,6 +189,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     );
   };
 
+  const pendingCount = StorageService.getPendingQueue().length;
+
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
       {/* Top Banner: Lazuardi GCS FM Identity */}
@@ -175,7 +228,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Right action group */}
         <div className="flex items-center gap-2 shrink-0">
-          {/* Quick Pull Refresh Button (Blinks / Pulses on startup until connected) */}
+          {/* Quick Pull Refresh Button */}
           {onQuickPull && (
             <button
               onClick={handleQuickRefresh}
@@ -187,15 +240,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               }
               className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer active:scale-95 disabled:opacity-75 ${
                 !initialSyncDone || isConnectingSheet
-                  ? 'bg-sky-600 hover:bg-sky-500 text-white border-2 border-sky-300 ring-4 ring-sky-400/40 shadow-lg animate-pulse'
+                  ? 'bg-sky-600 hover:bg-sky-500 text-white border-2 border-sky-300 ring-2 ring-sky-400/30 shadow-md'
                   : 'bg-sky-50/80 hover:bg-sky-100 text-sky-800 border border-sky-200'
               }`}
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
                   isRefreshing || isConnectingSheet
-                    ? 'animate-spin text-white'
-                    : !initialSyncDone
                     ? 'animate-spin text-white'
                     : 'text-sky-600'
                 }`}
@@ -214,34 +265,29 @@ export const Navbar: React.FC<NavbarProps> = ({
           )}
 
           {/* Google Sheets Sync Button */}
-          {(() => {
-            const pendingCount = StorageService.getPendingQueue().length;
-            return (
-              <button
-                onClick={onOpenSyncModal}
-                title={
-                  pendingCount > 0
-                    ? `Ada ${pendingCount} perubahan dalam antrean pengiriman offline`
-                    : 'Pengaturan & Status Sinkronisasi Google Sheets 2-Arah'
-                }
-                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all shadow-xs cursor-pointer active:scale-98 ${
-                  pendingCount > 0
-                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 hover:border-emerald-300'
-                }`}
-              >
-                <FileSpreadsheet className={`w-3.5 h-3.5 ${pendingCount > 0 ? 'text-amber-600' : 'text-emerald-600'}`} />
-                <span className="hidden sm:inline">Google Sheets</span>
-                {pendingCount > 0 ? (
-                  <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-500 text-white rounded-full leading-none animate-pulse">
-                    {pendingCount} antre
-                  </span>
-                ) : (
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                )}
-              </button>
-            );
-          })()}
+          <button
+            onClick={onOpenSyncModal}
+            title={
+              pendingCount > 0
+                ? `Ada ${pendingCount} perubahan dalam antrean pengiriman offline`
+                : 'Pengaturan & Status Sinkronisasi Google Sheets 2-Arah'
+            }
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all shadow-xs cursor-pointer active:scale-98 ${
+              pendingCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 hover:border-emerald-300'
+            }`}
+          >
+            <FileSpreadsheet className={`w-3.5 h-3.5 ${pendingCount > 0 ? 'text-amber-600' : 'text-emerald-600'}`} />
+            <span className="hidden sm:inline">Google Sheets</span>
+            {pendingCount > 0 ? (
+              <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-500 text-white rounded-full leading-none">
+                {pendingCount} antre
+              </span>
+            ) : (
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            )}
+          </button>
 
           {/* User Profile & Logout */}
           <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
@@ -274,50 +320,11 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Sub Header: Time & Timing Stage Indicator */}
-      <div className="bg-slate-50/80 border-t border-slate-200/80 px-3 sm:px-6 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-slate-600 font-medium">
-          <div className="flex items-center gap-1.5 bg-white px-2.5 py-0.5 rounded-lg border border-slate-200/80 shadow-2xs">
-            <Clock className="w-3.5 h-3.5 text-slate-500" />
-            <span>
-              {currentDateStr}, <strong className="text-slate-900">{currentTime} WIB</strong>
-            </span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {isPreReadinessTime ? (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-800 font-semibold text-[11px] shadow-2xs">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-ping" />
-              <span>Pre-Readiness (00:00 - 09:00)</span>
-              <span className="text-emerald-600 font-normal">({hoursLeftPR})</span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200/80 text-sky-900 font-semibold text-[11px] shadow-2xs">
-              <Clock className="w-3 h-3 text-sky-600" />
-              <span>Clock Out Period (09:00 - 23:59)</span>
-              <span className="text-sky-700 font-normal">Pre-Readiness Ditutup</span>
-            </div>
-          )}
-
-          {activeUser.role === 'user' && (
-            <button
-              onClick={onOpenDinasModal}
-              className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold text-[11px] transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              + Izin Dinas Luar
-            </button>
-          )}
-
-          {activeUser.role === 'kordinator' && (
-            <button
-              onClick={onOpenPeerInspectionModal}
-              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white border border-slate-800 font-semibold text-[11px] transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              + Inspeksi Unit & Evaluasi
-            </button>
-          )}
-        </div>
-      </div>
+      <NavbarClockSection
+        activeUserRole={activeUser.role}
+        onOpenDinasModal={onOpenDinasModal}
+        onOpenPeerInspectionModal={onOpenPeerInspectionModal}
+      />
     </header>
   );
-};
+});

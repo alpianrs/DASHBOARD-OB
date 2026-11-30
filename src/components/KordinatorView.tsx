@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   ShieldCheck,
   Star,
@@ -188,51 +188,76 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [showWoPdfModal, setShowWoPdfModal] = useState<boolean>(false);
   const [woPdfInitialUnit, setWoPdfInitialUnit] = useState<string>('Semua');
+  const [visibleLogsCount, setVisibleLogsCount] = useState<number>(30);
+  const [visibleScoresCount, setVisibleScoresCount] = useState<number>(20);
+  const [visibleInspectionsCount, setVisibleInspectionsCount] = useState<number>(20);
 
   // Filter staff by unit/area within this coordinator's division
-  const filteredStaff =
-    selectedUnitFilter === 'Semua Unit' || selectedUnitFilter === 'Semua Area'
-      ? divisionStaff
-      : divisionStaff.filter(
-          (u) =>
-            u.unit === selectedUnitFilter ||
-            u.assignedArea === selectedUnitFilter
-        );
+  const filteredStaff = useMemo(
+    () =>
+      selectedUnitFilter === 'Semua Unit' || selectedUnitFilter === 'Semua Area'
+        ? divisionStaff
+        : divisionStaff.filter(
+            (u) =>
+              u.unit === selectedUnitFilter ||
+              u.assignedArea === selectedUnitFilter
+          ),
+    [divisionStaff, selectedUnitFilter]
+  );
 
   // Filter logs strictly by this coordinator's division
   const today = getJakartaDateString();
-  const divisionLogs = taskLogs.filter((l) => (l.division || 'OB') === kordDivision);
-  const todayLogs = divisionLogs.filter((l) => isSameDay(l.date, today) || (l.timestamp && isSameDay(l.timestamp, today)));
+  const divisionLogs = useMemo(
+    () => taskLogs.filter((l) => (l.division || 'OB') === kordDivision),
+    [taskLogs, kordDivision]
+  );
+  const todayLogs = useMemo(
+    () => divisionLogs.filter((l) => isSameDay(l.date, today) || (l.timestamp && isSameDay(l.timestamp, today))),
+    [divisionLogs, today]
+  );
 
-  const filteredLogs =
-    selectedUnitFilter === 'Semua Unit' || selectedUnitFilter === 'Semua Area'
-      ? todayLogs
-      : todayLogs.filter(
-          (l) =>
-            l.unit === selectedUnitFilter ||
-            l.area === selectedUnitFilter ||
-            (l as any).assignedArea === selectedUnitFilter
-        );
+  const filteredLogs = useMemo(
+    () =>
+      selectedUnitFilter === 'Semua Unit' || selectedUnitFilter === 'Semua Area'
+        ? todayLogs
+        : todayLogs.filter(
+            (l) =>
+              l.unit === selectedUnitFilter ||
+              l.area === selectedUnitFilter ||
+              (l as any).assignedArea === selectedUnitFilter
+          ),
+    [todayLogs, selectedUnitFilter]
+  );
 
   // Scoped Job Bareng for this coordinator's division
-  const divisionJobBareng = jobBarengList.filter((j) => (j.division || 'OB') === kordDivision);
+  const divisionJobBareng = useMemo(
+    () => jobBarengList.filter((j) => (j.division || 'OB') === kordDivision),
+    [jobBarengList, kordDivision]
+  );
 
   // Scoped Weekly Scores for this coordinator's division
-  const divisionWeeklyScores = weeklyScores.filter((w) => (w.division || 'OB') === kordDivision);
+  const divisionWeeklyScores = useMemo(
+    () => weeklyScores.filter((w) => (w.division || 'OB') === kordDivision),
+    [weeklyScores, kordDivision]
+  );
 
   // Scoped Peer Inspections for this coordinator's division
-  const divisionPeerInspections = peerInspections.filter((p) => (p.division || 'OB') === kordDivision);
+  const divisionPeerInspections = useMemo(
+    () => peerInspections.filter((p) => (p.division || 'OB') === kordDivision),
+    [peerInspections, kordDivision]
+  );
 
   // Calculate current average score (1 - 4)
-  const categoryValues: number[] = Object.values(categoryScores);
-  const currentAverageScore =
-    categoryValues.length > 0
+  const currentAverageScore = useMemo(() => {
+    const categoryValues: number[] = Object.values(categoryScores);
+    return categoryValues.length > 0
       ? Number(
           (
             categoryValues.reduce((a: number, b: number) => a + b, 0) / categoryValues.length
           ).toFixed(2)
         )
       : 4;
+  }, [categoryScores]);
 
   const handleCategoryScoreChange = (category: string, value: number) => {
     setCategoryScores((prev) => ({
@@ -249,11 +274,15 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
     setCategoryScores(updated);
   };
 
-  const matchedExistingScore = divisionWeeklyScores.find(
-    (w) =>
-      w.userId === selectedStaffId &&
-      ((w.saturdayDate && w.saturdayDate === selectedSaturdayDate) ||
-        (w.dateRange && w.dateRange.includes(selectedSaturdayDate)))
+  const matchedExistingScore = useMemo(
+    () =>
+      divisionWeeklyScores.find(
+        (w) =>
+          w.userId === selectedStaffId &&
+          ((w.saturdayDate && w.saturdayDate === selectedSaturdayDate) ||
+            (w.dateRange && w.dateRange.includes(selectedSaturdayDate)))
+      ),
+    [divisionWeeklyScores, selectedStaffId, selectedSaturdayDate]
   );
 
   const handleScoreSubmit = (e: React.FormEvent) => {
@@ -621,7 +650,7 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
           {/* Logs Stream */}
           <div className="space-y-2.5">
             {filteredLogs.length > 0 ? (
-              filteredLogs.map((log) => (
+              filteredLogs.slice(0, visibleLogsCount).map((log) => (
                 <div
                   key={log.id}
                   className="bg-white border border-slate-200/80 rounded-xl p-4 shadow-xs space-y-2.5 text-xs hover:border-slate-300 transition-all"
@@ -724,6 +753,15 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
               <div className="p-8 text-center bg-white border border-slate-200/80 rounded-2xl text-slate-400 text-xs">
                 Belum ada pekerjaan yang disubmit untuk filter unit ini hari ini.
               </div>
+            )}
+            {filteredLogs.length > visibleLogsCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleLogsCount((c) => c + 30)}
+                className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+              >
+                Tampilkan Lebih Banyak ({filteredLogs.length - visibleLogsCount} log lagi)
+              </button>
             )}
           </div>
         </div>
@@ -1480,7 +1518,7 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
             </div>
 
             <div className="space-y-2.5">
-              {divisionWeeklyScores.map((ws) => {
+              {divisionWeeklyScores.slice(0, visibleScoresCount).map((ws) => {
                 const isExpanded = expandedScoreId === ws.id;
                 const formattedDate = ws.saturdayDate ? formatSaturdayDate(ws.saturdayDate) : (ws.dateRange || `Evaluasi Pekan Ini`);
                 return (
@@ -1599,6 +1637,15 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
                   </div>
                 );
               })}
+              {divisionWeeklyScores.length > visibleScoresCount && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleScoresCount((c) => c + 20)}
+                  className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                >
+                  Tampilkan Lebih Banyak ({divisionWeeklyScores.length - visibleScoresCount} evaluasi lagi)
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1628,7 +1675,7 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
           {/* Inspection Records List */}
           <div className="space-y-2.5">
             {divisionPeerInspections.length > 0 ? (
-              divisionPeerInspections.map((p) => {
+              divisionPeerInspections.slice(0, visibleInspectionsCount).map((p) => {
                 const isCompliant = p.status === 'Sesuai Standar Kebersihan' || p.status === 'Sesuai Standar SOP' || !p.status;
                 const passedCount = p.checklistItems ? p.checklistItems.filter((c) => c.passed).length : 0;
                 const totalChecklist = p.checklistItems ? p.checklistItems.length : 0;
@@ -1683,6 +1730,15 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
               })
             ) : (
               <p className="p-6 text-center text-slate-400 text-xs">Belum ada inspeksi unit tim {kordDivision}.</p>
+            )}
+            {divisionPeerInspections.length > visibleInspectionsCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleInspectionsCount((c) => c + 20)}
+                className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+              >
+                Tampilkan Lebih Banyak ({divisionPeerInspections.length - visibleInspectionsCount} inspeksi lagi)
+              </button>
             )}
           </div>
         </div>

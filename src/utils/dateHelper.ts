@@ -3,23 +3,54 @@
  * Timezone standard: Asia/Jakarta (WIB, UTC+7)
  */
 
+const JAKARTA_DATE_FMT = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+  : null;
+
+const JAKARTA_HOUR_FMT = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      hour: 'numeric',
+      hour12: false,
+    })
+  : null;
+
+const JAKARTA_MINUTE_FMT = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      minute: 'numeric',
+    })
+  : null;
+
+const JAKARTA_DISPLAY_FMT = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat('id-ID', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    })
+  : null;
+
+const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 /**
  * Returns the current date in YYYY-MM-DD format using Asia/Jakarta (WIB) timezone.
  */
 export function getJakartaDateString(date: Date = new Date()): string {
   try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Jakarta',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(date); // Returns YYYY-MM-DD
+    if (JAKARTA_DATE_FMT) {
+      return JAKARTA_DATE_FMT.format(date); // Returns YYYY-MM-DD
+    }
   } catch {
-    // Fallback: Add 7 hours to UTC
-    const local = new Date(date.getTime() + 7 * 60 * 60 * 1000);
-    return local.toISOString().split('T')[0];
+    // Fallback below
   }
+  const local = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  return local.toISOString().split('T')[0];
 }
 
 /**
@@ -27,16 +58,14 @@ export function getJakartaDateString(date: Date = new Date()): string {
  */
 export function getJakartaHour(date: Date = new Date()): number {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Jakarta',
-      hour: 'numeric',
-      hour12: false,
-    });
-    return parseInt(formatter.format(date), 10);
+    if (JAKARTA_HOUR_FMT) {
+      return parseInt(JAKARTA_HOUR_FMT.format(date), 10);
+    }
   } catch {
-    const local = new Date(date.getTime() + 7 * 60 * 60 * 1000);
-    return local.getUTCHours();
+    // Fallback below
   }
+  const local = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  return local.getUTCHours();
 }
 
 /**
@@ -49,12 +78,10 @@ export function formatJakartaDisplayDate(dateStr?: string): string {
     const [year, month, day] = dateStr.split('-');
     if (!year || !month || !day) return dateStr;
     const dateObj = new Date(Number(year), Number(month) - 1, Number(day));
-    return new Intl.DateTimeFormat('id-ID', {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    }).format(dateObj);
+    if (JAKARTA_DISPLAY_FMT) {
+      return JAKARTA_DISPLAY_FMT.format(dateObj);
+    }
+    return dateStr;
   } catch {
     return dateStr;
   }
@@ -79,15 +106,14 @@ export function isMasterTaskActive(task: { isActive?: boolean | string }): boole
  */
 export function getJakartaMinute(date: Date = new Date()): number {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Jakarta',
-      minute: 'numeric',
-    });
-    return parseInt(formatter.format(date), 10);
+    if (JAKARTA_MINUTE_FMT) {
+      return parseInt(JAKARTA_MINUTE_FMT.format(date), 10);
+    }
   } catch {
-    const local = new Date(date.getTime() + 7 * 60 * 60 * 1000);
-    return local.getUTCMinutes();
+    // Fallback below
   }
+  const local = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  return local.getUTCMinutes();
 }
 
 /**
@@ -127,11 +153,11 @@ export function normalizeDateString(dateInput?: string | Date | null): string {
   if (dateInput instanceof Date) {
     return getJakartaDateString(dateInput);
   }
-  let s = String(dateInput).trim();
+  const s = String(dateInput).trim();
   if (!s) return '';
 
-  // 1. If strictly already YYYY-MM-DD (e.g. "2026-09-03")
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+  // 1. Ultra-fast path if strictly already YYYY-MM-DD (e.g. "2026-09-03")
+  if (s.length === 10 && s[4] === '-' && s[7] === '-' && STRICT_ISO_DATE_RE.test(s)) {
     return s;
   }
 
@@ -148,7 +174,7 @@ export function normalizeDateString(dateInput?: string | Date | null): string {
 
   // 3. String starting with YYYY-MM-DD followed by time or space (e.g. "2026-09-03 06:15:00")
   if (/^\d{4}-\d{2}-\d{2}\s/.test(s)) {
-    return s.split(' ')[0].trim();
+    return s.slice(0, 10);
   }
 
   // 4. Slash separated (e.g. 28/08/2026 or 2026/08/28 or 8/28/2026 or 31/8/2026)
@@ -193,6 +219,18 @@ export function normalizeDateString(dateInput?: string | Date | null): string {
  */
 export function isSameDay(date1?: string | Date | null, date2?: string | Date | null): boolean {
   if (!date1 || !date2) return false;
+  if (
+    typeof date1 === 'string' &&
+    typeof date2 === 'string' &&
+    date1.length === 10 &&
+    date2.length === 10 &&
+    date1[4] === '-' &&
+    date2[4] === '-' &&
+    STRICT_ISO_DATE_RE.test(date1) &&
+    STRICT_ISO_DATE_RE.test(date2)
+  ) {
+    return date1 === date2;
+  }
   const d1 = normalizeDateString(date1);
   const d2 = normalizeDateString(date2);
   return d1 !== '' && d1 === d2;

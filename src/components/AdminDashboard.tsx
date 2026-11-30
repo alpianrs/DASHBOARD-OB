@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   BarChart as BarChartIcon,
   PieChart as PieChartIcon,
@@ -180,6 +180,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('Semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showWoPdfModal, setShowWoPdfModal] = useState<boolean>(false);
+  const [rekapVisibleCount, setRekapVisibleCount] = useState<number>(50);
+  const [evalVisibleCount, setEvalVisibleCount] = useState<number>(25);
+  const [jobBarengVisibleCount, setJobBarengVisibleCount] = useState<number>(20);
+  const [masterTaskVisibleCount, setMasterTaskVisibleCount] = useState<number>(30);
 
   const triggerBackgroundFullHistoryPull = (checkDateStr?: string) => {
     const sevenDaysAgo = new Date();
@@ -476,6 +480,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setTimeout(() => setEvalSuccessMsg(null), 4000);
   };
 
+  useEffect(() => {
+    setRekapVisibleCount(50);
+  }, [selectedDivisionFilter, selectedUnitFilter, selectedUserFilter, selectedStatusFilter, dateFilterMode, startDate, endDate, searchQuery]);
+
+  // Fast O(1) user lookup maps by id and lowercased name
+  const userLookupMaps = useMemo(() => {
+    const byId = new Map<string, User>();
+    const byName = new Map<string, User>();
+    for (const u of allUsers) {
+      if (u.id) byId.set(u.id, u);
+      if (u.name) byName.set(u.name.toLowerCase(), u);
+    }
+    return { byId, byName };
+  }, [allUsers]);
+
   // Helper to check if a date string/ISO falls within the currently active global date filter
   const isDateInFilter = (dateStrOrIso?: string | null): boolean => {
     if (!dateStrOrIso) return true;
@@ -485,199 +504,211 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (dateFilterMode === 'today') {
       return isSameDay(d, todayStr) || d === todayStr;
     }
-    // For '7days', 'month', and 'custom':
     if (startDate && d < startDate) return false;
     if (endDate && d > endDate) return false;
     return true;
   };
 
   // Filter Task Logs according to Date, Unit, User, Division, and Status controls
-  const filteredTaskLogs = taskLogs.filter((log) => {
-    const logDate = normalizeDateString(log.date) || normalizeDateString(log.timestamp);
-    if (!isDateInFilter(logDate)) return false;
-    // Division filter
-    if (selectedDivisionFilter !== 'Semua') {
-      const logDivision = log.division || 'OB';
-      if (logDivision !== selectedDivisionFilter) return false;
-    }
-    // Unit filter
-    if (selectedUnitFilter !== 'Semua' && log.unit !== selectedUnitFilter) {
-      return false;
-    }
-    // User filter
-    if (selectedUserFilter !== 'Semua') {
-      const matchUser =
-        log.userId === selectedUserFilter ||
-        (log.userName && log.userName.toLowerCase().includes(selectedUserFilter.toLowerCase())) ||
-        (log.userName && selectedUserFilter.toLowerCase().includes(log.userName.toLowerCase()));
-      if (!matchUser) return false;
-    }
-    // Status filter
-    if (selectedStatusFilter !== 'Semua') {
-      if (selectedStatusFilter === 'Selesai') {
-        if (log.status !== 'Selesai' || log.isLate) return false;
-      } else if (selectedStatusFilter === 'Terlambat') {
-        if (!log.isLate && log.status !== 'Terlambat') return false;
-      } else if (selectedStatusFilter === 'Terlambat_SudahLapor') {
-        const isLate = log.isLate || log.status === 'Terlambat';
-        const hasReason = Boolean(log.lateReason && log.lateReason.trim().length > 0);
-        if (!isLate || !hasReason) return false;
-      } else if (selectedStatusFilter === 'Terlambat_BelumLapor') {
-        const isLate = log.isLate || log.status === 'Terlambat';
-        const hasReason = Boolean(log.lateReason && log.lateReason.trim().length > 0);
-        if (!isLate || hasReason) return false;
-      } else if (log.status !== selectedStatusFilter) {
+  const filteredTaskLogs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const userFilterLower = selectedUserFilter.toLowerCase();
+    return taskLogs.filter((log) => {
+      const logDate = normalizeDateString(log.date) || normalizeDateString(log.timestamp);
+      if (!isDateInFilter(logDate)) return false;
+      if (selectedDivisionFilter !== 'Semua') {
+        const logDivision = log.division || 'OB';
+        if (logDivision !== selectedDivisionFilter) return false;
+      }
+      if (selectedUnitFilter !== 'Semua' && log.unit !== selectedUnitFilter) {
         return false;
       }
-    }
-    // Search query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchName = log.userName?.toLowerCase().includes(q);
-      const matchTitle = log.taskTitle?.toLowerCase().includes(q);
-      const matchUnit = log.unit?.toLowerCase().includes(q);
-      if (!matchName && !matchTitle && !matchUnit) return false;
-    }
-    return true;
-  });
+      if (selectedUserFilter !== 'Semua') {
+        const uNameLower = (log.userName || '').toLowerCase();
+        const matchUser =
+          log.userId === selectedUserFilter ||
+          (uNameLower && (uNameLower.includes(userFilterLower) || userFilterLower.includes(uNameLower)));
+        if (!matchUser) return false;
+      }
+      if (selectedStatusFilter !== 'Semua') {
+        if (selectedStatusFilter === 'Selesai') {
+          if (log.status !== 'Selesai' || log.isLate) return false;
+        } else if (selectedStatusFilter === 'Terlambat') {
+          if (!log.isLate && log.status !== 'Terlambat') return false;
+        } else if (selectedStatusFilter === 'Terlambat_SudahLapor') {
+          const isLate = log.isLate || log.status === 'Terlambat';
+          const hasReason = Boolean(log.lateReason && log.lateReason.trim().length > 0);
+          if (!isLate || !hasReason) return false;
+        } else if (selectedStatusFilter === 'Terlambat_BelumLapor') {
+          const isLate = log.isLate || log.status === 'Terlambat';
+          const hasReason = Boolean(log.lateReason && log.lateReason.trim().length > 0);
+          if (!isLate || hasReason) return false;
+        } else if (log.status !== selectedStatusFilter) {
+          return false;
+        }
+      }
+      if (q) {
+        const matchName = log.userName?.toLowerCase().includes(q);
+        const matchTitle = log.taskTitle?.toLowerCase().includes(q);
+        const matchUnit = log.unit?.toLowerCase().includes(q);
+        if (!matchName && !matchTitle && !matchUnit) return false;
+      }
+      return true;
+    });
+  }, [taskLogs, dateFilterMode, startDate, endDate, todayStr, selectedDivisionFilter, selectedUnitFilter, selectedUserFilter, selectedStatusFilter, searchQuery]);
 
   // Calculate Metrics
-  const totalLogs = filteredTaskLogs.length;
-  const completedLogs = filteredTaskLogs.filter((l) => l.status === 'Selesai' && !l.isLate).length;
-  const lateLogs = filteredTaskLogs.filter((l) => l.isLate || l.status === 'Terlambat').length;
-  const totalCompleted = completedLogs + lateLogs;
+  const { totalLogs, completedLogs, lateLogs, totalCompleted, totalCompletedInFilter } = useMemo(() => {
+    let comp = 0;
+    let late = 0;
+    let compAllStatus = 0;
+    for (const l of filteredTaskLogs) {
+      if (l.status === 'Selesai') compAllStatus++;
+      if (l.isLate || l.status === 'Terlambat') late++;
+      else if (l.status === 'Selesai') comp++;
+    }
+    return {
+      totalLogs: filteredTaskLogs.length,
+      completedLogs: comp,
+      lateLogs: late,
+      totalCompleted: comp + late,
+      totalCompletedInFilter: compAllStatus,
+    };
+  }, [filteredTaskLogs]);
 
   // Filter Target Staff in Scope (Based on top global Division, Unit and User filter)
-  const targetStaffUsers = allUsers.filter((u) => {
-    if (u.status !== 'Aktif') return false;
-    if (u.role !== 'user' && u.role !== 'kordinator') return false;
-    if (selectedDivisionFilter !== 'Semua') {
-      const uDiv = u.division || 'OB';
-      if (uDiv !== selectedDivisionFilter) return false;
-    }
-    if (selectedUnitFilter !== 'Semua' && u.unit !== selectedUnitFilter && u.unit !== 'Semua Unit') return false;
-    if (selectedUserFilter !== 'Semua') {
-      if (u.id !== selectedUserFilter && !u.name.toLowerCase().includes(selectedUserFilter.toLowerCase())) return false;
-    }
-    return true;
-  });
+  const targetStaffUsers = useMemo(() => {
+    const userFilterLower = selectedUserFilter.toLowerCase();
+    return allUsers.filter((u) => {
+      if (u.status !== 'Aktif') return false;
+      if (u.role !== 'user' && u.role !== 'kordinator') return false;
+      if (selectedDivisionFilter !== 'Semua') {
+        const uDiv = u.division || 'OB';
+        if (uDiv !== selectedDivisionFilter) return false;
+      }
+      if (selectedUnitFilter !== 'Semua' && u.unit !== selectedUnitFilter && u.unit !== 'Semua Unit') return false;
+      if (selectedUserFilter !== 'Semua') {
+        if (u.id !== selectedUserFilter && !u.name.toLowerCase().includes(userFilterLower)) return false;
+      }
+      return true;
+    });
+  }, [allUsers, selectedDivisionFilter, selectedUnitFilter, selectedUserFilter]);
 
-  const daySpan = Math.max(
-    1,
-    Math.round(
-      (new Date(endDate || todayStr).getTime() - new Date(startDate || todayStr).getTime()) / (1000 * 60 * 60 * 24)
-    ) + 1
+  const daySpan = useMemo(
+    () =>
+      Math.max(
+        1,
+        Math.round(
+          (new Date(endDate || todayStr).getTime() - new Date(startDate || todayStr).getTime()) / (1000 * 60 * 60 * 24)
+        ) + 1
+      ),
+    [startDate, endDate, todayStr]
   );
 
   // Chart 1 Specific: PRE-READINESS Dedicated Task Logs & Status Breakdown
-  const preReadinessFilteredLogs = taskLogs.filter((log) => {
-    // Filter khusus tugas Pre-Readiness
-    const isPreReadiness =
-      log.timingType === 'pre_readiness' ||
-      (log.taskTitle && log.taskTitle.toLowerCase().includes('pagi')) ||
-      (log.taskTitle && log.taskTitle.toLowerCase().includes('sebelum jam masuk')) ||
-      (log.taskTitle && log.taskTitle.toLowerCase().includes('toilet pagi')) ||
-      (log.taskTitle && log.taskTitle.toLowerCase().includes('pre-readiness'));
-    if (!isPreReadiness) return false;
+  const {
+    preReadinessFilteredLogs,
+    prTepatWaktuCount,
+    prTerlambatCount,
+    prBelumDikerjakanCount,
+    totalPrTerlambatDanBelum,
+    prTotalCount,
+    statusPieData,
+  } = useMemo(() => {
+    const userFilterLower = selectedUserFilter.toLowerCase();
+    const prLogs = taskLogs.filter((log) => {
+      const titleLower = log.taskTitle ? log.taskTitle.toLowerCase() : '';
+      const isPreReadiness =
+        log.timingType === 'pre_readiness' ||
+        titleLower.includes('pagi') ||
+        titleLower.includes('sebelum jam masuk') ||
+        titleLower.includes('toilet pagi') ||
+        titleLower.includes('pre-readiness');
+      if (!isPreReadiness) return false;
 
-    // Division filter
-    if (selectedDivisionFilter !== 'Semua') {
-      const logDiv = log.division || 'OB';
-      if (logDiv !== selectedDivisionFilter) return false;
-    }
+      if (selectedDivisionFilter !== 'Semua') {
+        const logDiv = log.division || 'OB';
+        if (logDiv !== selectedDivisionFilter) return false;
+      }
 
-    // Date filter
-    const logDate = normalizeDateString(log.date) || normalizeDateString(log.timestamp);
-    if (!isDateInFilter(logDate)) return false;
+      const logDate = normalizeDateString(log.date) || normalizeDateString(log.timestamp);
+      if (!isDateInFilter(logDate)) return false;
 
-    // Unit filter (Inherit from top global filter)
-    if (selectedUnitFilter !== 'Semua' && log.unit !== selectedUnitFilter) {
-      return false;
-    }
+      if (selectedUnitFilter !== 'Semua' && log.unit !== selectedUnitFilter) {
+        return false;
+      }
 
-    // User filter (Inherit from top global filter)
-    if (selectedUserFilter !== 'Semua') {
-      const matchUser =
-        log.userId === selectedUserFilter ||
-        (log.userName && log.userName.toLowerCase().includes(selectedUserFilter.toLowerCase())) ||
-        (log.userName && selectedUserFilter.toLowerCase().includes(log.userName.toLowerCase()));
-      if (!matchUser) return false;
-    }
+      if (selectedUserFilter !== 'Semua') {
+        const uNameLower = (log.userName || '').toLowerCase();
+        const matchUser =
+          log.userId === selectedUserFilter ||
+          (uNameLower && (uNameLower.includes(userFilterLower) || userFilterLower.includes(uNameLower)));
+        if (!matchUser) return false;
+      }
 
-    return true;
-  });
-
-  const prTepatWaktuCount = preReadinessFilteredLogs.filter(
-    (l) => l.status === 'Selesai' && !l.isLate
-  ).length;
-
-  const prTerlambatCount = preReadinessFilteredLogs.filter(
-    (l) => l.isLate || l.status === 'Terlambat'
-  ).length;
-
-  // Active Pre-Readiness Master Tasks assigned to target staff in scope
-  const activePreReadinessMasterTasks = masterTasks.filter(
-    (m) =>
-      isMasterTaskActive(m) &&
-      (selectedDivisionFilter === 'Semua' || (m.division || 'OB') === selectedDivisionFilter) &&
-      (m.timingType === 'pre_readiness' ||
-        m.title.toLowerCase().includes('pagi') ||
-        m.title.toLowerCase().includes('sebelum jam masuk') ||
-        m.title.toLowerCase().includes('pre-readiness'))
-  );
-
-  const preReadinessDailyTarget = targetStaffUsers.reduce((sum, user) => {
-    const assigned = activePreReadinessMasterTasks.filter((m) =>
-      isTaskAssignedToUser(m, user)
-    );
-    return sum + assigned.length;
-  }, 0);
-
-  const factorDays = dateFilterMode === 'today' ? 1 : dateFilterMode === 'all' ? 1 : Math.min(daySpan, 31);
-  const expectedPreReadinessTarget = Math.max(
-    preReadinessDailyTarget * factorDays,
-    prTepatWaktuCount + prTerlambatCount
-  );
-
-  // Any uncompleted Pre-Readiness task counts as Belum Dikerjakan / Terlambat
-  const prBelumDikerjakanCount = Math.max(
-    0,
-    expectedPreReadinessTarget - (prTepatWaktuCount + prTerlambatCount)
-  );
-
-  const totalPrTerlambatDanBelum = prTerlambatCount + prBelumDikerjakanCount;
-  const prTotalCount = prTepatWaktuCount + totalPrTerlambatDanBelum;
-
-  // Chart Data: Pre-Readiness Pagi Tepat Waktu vs Terlambat
-  const statusPieData = [
-    {
-      name: 'Tepat Waktu (< 09:00 WIB)',
-      value: prTepatWaktuCount,
-      color: '#10B981',
-    },
-    {
-      name: 'Terlambat / Belum Selesai (≥ 09:00 WIB)',
-      value: totalPrTerlambatDanBelum,
-      color: '#F59E0B',
-    },
-  ].filter((d) => d.value > 0);
-
-  // Fallback if no pre-readiness logged yet in filter
-  if (statusPieData.length === 0 && prTotalCount > 0) {
-    statusPieData.push({
-      name: 'Tepat Waktu (< 09:00 WIB)',
-      value: prTotalCount,
-      color: '#10B981',
+      return true;
     });
-  }
+
+    let tepatCount = 0;
+    let telatCount = 0;
+    for (const l of prLogs) {
+      if (l.isLate || l.status === 'Terlambat') telatCount++;
+      else if (l.status === 'Selesai') tepatCount++;
+    }
+
+    const activePrMasterTasks = masterTasks.filter(
+      (m) =>
+        isMasterTaskActive(m) &&
+        (selectedDivisionFilter === 'Semua' || (m.division || 'OB') === selectedDivisionFilter) &&
+        (m.timingType === 'pre_readiness' ||
+          m.title.toLowerCase().includes('pagi') ||
+          m.title.toLowerCase().includes('sebelum jam masuk') ||
+          m.title.toLowerCase().includes('pre-readiness'))
+    );
+
+    const prDailyTarget = targetStaffUsers.reduce((sum, user) => {
+      return sum + activePrMasterTasks.filter((m) => isTaskAssignedToUser(m, user)).length;
+    }, 0);
+
+    const factorDays = dateFilterMode === 'today' ? 1 : dateFilterMode === 'all' ? 1 : Math.min(daySpan, 31);
+    const expectedPrTarget = Math.max(prDailyTarget * factorDays, tepatCount + telatCount);
+    const belumCount = Math.max(0, expectedPrTarget - (tepatCount + telatCount));
+    const totalTelatDanBelum = telatCount + belumCount;
+    const totalPr = tepatCount + totalTelatDanBelum;
+
+    const pie = [
+      { name: 'Tepat Waktu (< 09:00 WIB)', value: tepatCount, color: '#10B981' },
+      { name: 'Terlambat / Belum Selesai (≥ 09:00 WIB)', value: totalTelatDanBelum, color: '#F59E0B' },
+    ].filter((d) => d.value > 0);
+
+    if (pie.length === 0 && totalPr > 0) {
+      pie.push({ name: 'Tepat Waktu (< 09:00 WIB)', value: totalPr, color: '#10B981' });
+    }
+
+    return {
+      preReadinessFilteredLogs: prLogs,
+      prTepatWaktuCount: tepatCount,
+      prTerlambatCount: telatCount,
+      prBelumDikerjakanCount: belumCount,
+      totalPrTerlambatDanBelum: totalTelatDanBelum,
+      prTotalCount: totalPr,
+      statusPieData: pie,
+    };
+  }, [taskLogs, masterTasks, targetStaffUsers, dateFilterMode, startDate, endDate, todayStr, daySpan, selectedDivisionFilter, selectedUnitFilter, selectedUserFilter]);
 
   // Calculate daily master tasks for filtered scope
-  const dailyTasksAssignedCount = targetStaffUsers.reduce((sum, user) => {
-    const userMaster = masterTasks.filter(
-      (m) => m.category === 'Harian' && isMasterTaskActive(m) && isTaskAssignedToUser(m, user)
-    );
-    return sum + userMaster.length;
-  }, 0);
+  const activeDailyMasterTasks = useMemo(
+    () => masterTasks.filter((m) => m.category === 'Harian' && isMasterTaskActive(m)),
+    [masterTasks]
+  );
+
+  const dailyTasksAssignedCount = useMemo(
+    () =>
+      targetStaffUsers.reduce((sum, user) => {
+        return sum + activeDailyMasterTasks.filter((m) => isTaskAssignedToUser(m, user)).length;
+      }, 0),
+    [targetStaffUsers, activeDailyMasterTasks]
+  );
 
   const expectedTargetTasks =
     dateFilterMode === 'today'
@@ -685,280 +716,283 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       : Math.max(dailyTasksAssignedCount * Math.min(daySpan, 31), 1);
 
   // Chart Data 3: 15 SOP Criteria Breakdown Calculations (Evaluasi Kordinator)
-  const filteredWeeklyScores = weeklyScores.filter((w) => {
-    const userObj = allUsers.find((u) => u.id === w.userId || u.name.toLowerCase() === w.userName.toLowerCase());
-    
-    // Filter Division
-    if (selectedDivisionFilter !== 'Semua') {
-      const wDiv = w.division || userObj?.division || 'OB';
-      if (wDiv !== selectedDivisionFilter) return false;
-    }
+  const filteredWeeklyScores = useMemo(() => {
+    const userFilterLower = selectedUserFilter.toLowerCase();
+    return weeklyScores.filter((w) => {
+      const userObj = userLookupMaps.byId.get(w.userId) || userLookupMaps.byName.get(w.userName.toLowerCase());
 
-    // Filter Unit (Inherit from top global filter)
-    if (selectedUnitFilter !== 'Semua') {
-      if (!userObj || (userObj.unit !== selectedUnitFilter && userObj.unit !== 'Semua Unit')) {
-        return false;
+      if (selectedDivisionFilter !== 'Semua') {
+        const wDiv = w.division || userObj?.division || 'OB';
+        if (wDiv !== selectedDivisionFilter) return false;
       }
-    }
-    
-    // Filter Petugas (Inherit from top global filter)
-    if (selectedUserFilter !== 'Semua') {
-      if (w.userName.toLowerCase() !== selectedUserFilter.toLowerCase() && (!userObj || userObj.name.toLowerCase() !== selectedUserFilter.toLowerCase())) {
-        return false;
+
+      if (selectedUnitFilter !== 'Semua') {
+        if (!userObj || (userObj.unit !== selectedUnitFilter && userObj.unit !== 'Semua Unit')) {
+          return false;
+        }
       }
-    }
 
-    // Filter Tanggal dari Global Filter
-    const scoreDateStr = normalizeDateString(w.timestamp) || normalizeDateString(w.saturdayDate) || '';
-    if (!isDateInFilter(scoreDateStr)) return false;
+      if (selectedUserFilter !== 'Semua') {
+        if (w.userName.toLowerCase() !== userFilterLower && (!userObj || userObj.name.toLowerCase() !== userFilterLower)) {
+          return false;
+        }
+      }
 
-    return true;
-  });
+      const scoreDateStr = normalizeDateString(w.timestamp) || normalizeDateString(w.saturdayDate) || '';
+      if (!isDateInFilter(scoreDateStr)) return false;
+
+      return true;
+    });
+  }, [weeklyScores, userLookupMaps, selectedDivisionFilter, selectedUnitFilter, selectedUserFilter, dateFilterMode, startDate, endDate, todayStr]);
 
   // Average coordinator score across all staff in filtered division (1 - 4 scale)
-  const avgKordScore =
-    filteredWeeklyScores.length > 0
-      ? (
-          filteredWeeklyScores.reduce((sum, item) => sum + item.score, 0) /
-          filteredWeeklyScores.length
-        ).toFixed(1)
-      : weeklyScores.length > 0
-      ? (
-          weeklyScores.reduce((sum, item) => sum + item.score, 0) /
-          weeklyScores.length
-        ).toFixed(1)
-      : '3.8';
+  const avgKordScore = useMemo(() => {
+    if (filteredWeeklyScores.length > 0) {
+      return (filteredWeeklyScores.reduce((sum, item) => sum + item.score, 0) / filteredWeeklyScores.length).toFixed(1);
+    }
+    if (weeklyScores.length > 0) {
+      return (weeklyScores.reduce((sum, item) => sum + item.score, 0) / weeklyScores.length).toFixed(1);
+    }
+    return '3.8';
+  }, [filteredWeeklyScores, weeklyScores]);
 
-  // Chart Data: Completion per Unit / User
-  const unitsList: UnitType[] = ['TK', 'SD', 'SMP', 'Pelangi Direktorat', 'Ar Razi', 'Khaldun'];
-  
   // Chart Data 2: Selesai vs Tidak Selesai (Donut / Pie Chart)
-  const totalCompletedInFilter = filteredTaskLogs.filter(
-    (l) => l.status === 'Selesai'
-  ).length;
-
-  let targetTasksScope = expectedTargetTasks;
-  if (selectedUserFilter !== 'Semua') {
-    const userObj = allUsers.find(
-      (u) => u.id === selectedUserFilter || u.name.toLowerCase() === selectedUserFilter.toLowerCase()
-    );
-    const assignedToUser = userObj
-      ? masterTasks.filter((t) => isMasterTaskActive(t) && isTaskAssignedToUser(t, userObj)).length
-      : 5;
-    const factor = dateFilterMode === 'today' ? 1 : Math.min(daySpan, 31);
-    targetTasksScope = Math.max(assignedToUser * factor, totalCompletedInFilter, 1);
-  } else if (selectedUnitFilter !== 'Semua') {
-    const unitStaffCount = allUsers.filter(
-      (u) => u.status === 'Aktif' && (u.role === 'user' || u.role === 'kordinator') && (u.unit === selectedUnitFilter || u.unit === 'Semua Unit')
-    ).length;
-    const factor = dateFilterMode === 'today' ? 1 : Math.min(daySpan, 31);
-    targetTasksScope = Math.max(dailyTasksAssignedCount * factor, totalCompletedInFilter, unitStaffCount * 5);
-  }
-
-  const incompleteTasksCount = Math.max(0, targetTasksScope - totalCompletedInFilter);
-
-  const completionPieData = [
-    { name: 'Selesai', value: totalCompletedInFilter, color: '#10B981' },
-    { name: 'Tidak Selesai / Belum', value: incompleteTasksCount, color: '#EF4444' },
-  ].filter((d) => d.value > 0);
-
-  if (completionPieData.length === 0) {
-    completionPieData.push({ name: 'Selesai', value: Math.max(totalLogs, 1), color: '#10B981' });
-  }
-
-  // Saturday options list for 15 SOP Evaluation filter
-  const saturdayOptions = getSaturdayOptionsList(12, 1);
-  const existingSaturdayOptions = Array.from(
-    new Set(
-      weeklyScores
-        .map((w) => w.saturdayDate || w.dateRange)
-        .filter((d): d is string => Boolean(d && d.trim().length > 0))
-    )
-  );
-
-  const sop15ChartData = EVALUATION_CATEGORIES.map((cat, idx) => {
-    const scoresForCat = filteredWeeklyScores
-      .map((w) => w.categoryScores?.[cat])
-      .filter((s): s is number => typeof s === 'number' && !isNaN(s));
-
-    let avgScore = 3.8;
-    if (scoresForCat.length > 0) {
-      avgScore = Number((scoresForCat.reduce((sum, s) => sum + s, 0) / scoresForCat.length).toFixed(1));
-    } else if (filteredWeeklyScores.length > 0) {
-      avgScore = Number((filteredWeeklyScores.reduce((sum, w) => sum + w.score, 0) / filteredWeeklyScores.length).toFixed(1));
+  const { targetTasksScope, incompleteTasksCount, completionPieData } = useMemo(() => {
+    let scope = expectedTargetTasks;
+    if (selectedUserFilter !== 'Semua') {
+      const userObj =
+        userLookupMaps.byId.get(selectedUserFilter) ||
+        userLookupMaps.byName.get(selectedUserFilter.toLowerCase());
+      const assignedToUser = userObj
+        ? masterTasks.filter((t) => isMasterTaskActive(t) && isTaskAssignedToUser(t, userObj)).length
+        : 5;
+      const factor = dateFilterMode === 'today' ? 1 : Math.min(daySpan, 31);
+      scope = Math.max(assignedToUser * factor, totalCompletedInFilter, 1);
+    } else if (selectedUnitFilter !== 'Semua') {
+      const unitStaffCount = allUsers.filter(
+        (u) => u.status === 'Aktif' && (u.role === 'user' || u.role === 'kordinator') && (u.unit === selectedUnitFilter || u.unit === 'Semua Unit')
+      ).length;
+      const factor = dateFilterMode === 'today' ? 1 : Math.min(daySpan, 31);
+      scope = Math.max(dailyTasksAssignedCount * factor, totalCompletedInFilter, unitStaffCount * 5);
     }
 
-    const shortName = cat.length > 20 ? `${cat.slice(0, 18)}...` : cat;
-    const statusColor = avgScore >= 3.5 ? '#10B981' : avgScore >= 2.5 ? '#F59E0B' : '#EF4444';
-    const statusText = avgScore >= 3.5 ? 'Sangat Baik' : avgScore >= 2.5 ? 'Cukup / Baik' : 'Perlu Evaluasi';
+    const incomplete = Math.max(0, scope - totalCompletedInFilter);
+    const pie = [
+      { name: 'Selesai', value: totalCompletedInFilter, color: '#10B981' },
+      { name: 'Tidak Selesai / Belum', value: incomplete, color: '#EF4444' },
+    ].filter((d) => d.value > 0);
 
+    if (pie.length === 0) {
+      pie.push({ name: 'Selesai', value: Math.max(totalLogs, 1), color: '#10B981' });
+    }
+
+    return { targetTasksScope: scope, incompleteTasksCount: incomplete, completionPieData: pie };
+  }, [expectedTargetTasks, selectedUserFilter, selectedUnitFilter, userLookupMaps, masterTasks, dateFilterMode, daySpan, totalCompletedInFilter, allUsers, dailyTasksAssignedCount, totalLogs]);
+
+  const { sop15ChartData, overallAvgSopScore, sopMeetingTargetCount, sopNeedingAttentionCount } = useMemo(() => {
+    const data = EVALUATION_CATEGORIES.map((cat, idx) => {
+      const scoresForCat = filteredWeeklyScores
+        .map((w) => w.categoryScores?.[cat])
+        .filter((s): s is number => typeof s === 'number' && !isNaN(s));
+
+      let avgScore = 3.8;
+      if (scoresForCat.length > 0) {
+        avgScore = Number((scoresForCat.reduce((sum, s) => sum + s, 0) / scoresForCat.length).toFixed(1));
+      } else if (filteredWeeklyScores.length > 0) {
+        avgScore = Number((filteredWeeklyScores.reduce((sum, w) => sum + w.score, 0) / filteredWeeklyScores.length).toFixed(1));
+      }
+
+      const shortName = cat.length > 20 ? `${cat.slice(0, 18)}...` : cat;
+      const statusColor = avgScore >= 3.5 ? '#10B981' : avgScore >= 2.5 ? '#F59E0B' : '#EF4444';
+      const statusText = avgScore >= 3.5 ? 'Sangat Baik' : avgScore >= 2.5 ? 'Cukup / Baik' : 'Perlu Evaluasi';
+
+      return {
+        id: idx + 1,
+        category: cat,
+        shortName: `${idx + 1}. ${shortName}`,
+        score: avgScore,
+        statusColor,
+        statusText,
+        evalCount: scoresForCat.length || (filteredWeeklyScores.length > 0 ? filteredWeeklyScores.length : 0),
+      };
+    });
+
+    const overall = Number((data.reduce((sum, item) => sum + item.score, 0) / data.length).toFixed(2));
     return {
-      id: idx + 1,
-      category: cat,
-      shortName: `${idx + 1}. ${shortName}`,
-      score: avgScore,
-      statusColor,
-      statusText,
-      evalCount: scoresForCat.length || (filteredWeeklyScores.length > 0 ? filteredWeeklyScores.length : 0),
+      sop15ChartData: data,
+      overallAvgSopScore: overall,
+      sopMeetingTargetCount: data.filter((item) => item.score >= 3.0).length,
+      sopNeedingAttentionCount: data.filter((item) => item.score < 3.0).length,
     };
-  });
-
-  const overallAvgSopScore = Number(
-    (sop15ChartData.reduce((sum, item) => sum + item.score, 0) / sop15ChartData.length).toFixed(2)
-  );
-  const sopMeetingTargetCount = sop15ChartData.filter((item) => item.score >= 3.0).length;
-  const sopNeedingAttentionCount = sop15ChartData.filter((item) => item.score < 3.0).length;
+  }, [filteredWeeklyScores]);
 
   // Active Staff & Coordinator List
-  const activeStaffList = allUsers.filter(
-    (u) =>
-      (u.role === 'user' || u.role === 'kordinator') &&
-      u.status === 'Aktif' &&
-      (selectedDivisionFilter === 'Semua' || (u.division || 'OB') === selectedDivisionFilter)
+  const activeStaffList = useMemo(
+    () =>
+      allUsers.filter(
+        (u) =>
+          (u.role === 'user' || u.role === 'kordinator') &&
+          u.status === 'Aktif' &&
+          (selectedDivisionFilter === 'Semua' || (u.division || 'OB') === selectedDivisionFilter)
+      ),
+    [allUsers, selectedDivisionFilter]
   );
 
   // Incidental Tasks Filtered by Global Division, Unit, and Date Range
-  const filteredIncidentalJobs = jobBarengList.filter((job) => {
-    if (selectedDivisionFilter !== 'Semua') {
-      const jDiv = job.division || 'OB';
-      if (jDiv !== 'Semua' && jDiv !== selectedDivisionFilter) return false;
-    }
-    if (selectedUnitFilter !== 'Semua') {
-      if (job.targetUnit !== 'Semua Unit' && job.targetUnit !== 'Semua' && job.targetUnit !== selectedUnitFilter) {
-        return false;
-      }
-    }
-    const jobDate = normalizeDateString(job.date) || normalizeDateString(job.createdAt);
-    if (!isDateInFilter(jobDate)) return false;
-    return true;
-  });
+  const filteredIncidentalJobs = useMemo(
+    () =>
+      jobBarengList.filter((job) => {
+        if (selectedDivisionFilter !== 'Semua') {
+          const jDiv = job.division || 'OB';
+          if (jDiv !== 'Semua' && jDiv !== selectedDivisionFilter) return false;
+        }
+        if (selectedUnitFilter !== 'Semua') {
+          if (job.targetUnit !== 'Semua Unit' && job.targetUnit !== 'Semua' && job.targetUnit !== selectedUnitFilter) {
+            return false;
+          }
+        }
+        const jobDate = normalizeDateString(job.date) || normalizeDateString(job.createdAt);
+        if (!isDateInFilter(jobDate)) return false;
+        return true;
+      }),
+    [jobBarengList, selectedDivisionFilter, selectedUnitFilter, dateFilterMode, startDate, endDate, todayStr]
+  );
 
   // Incidental stats for selected user from top global filter
-  const selectedIncidentalUserObj = allUsers.find(
-    (u) => u.name.toLowerCase() === selectedUserFilter.toLowerCase() || u.id === selectedUserFilter
-  );
-  
-  const userIncidentalTasksList = filteredIncidentalJobs
-    .filter((job) => {
-      if (selectedUserFilter === 'Semua') return true;
-      if (!selectedIncidentalUserObj) return true;
-      if (job.assignmentType === 'specific') {
+  const {
+    userIncidentalTasksList,
+    userIncidentalTotalAssigned,
+    userIncidentalJoinedCount,
+    userIncidentalMissedCount,
+    userIncidentalRate,
+    userIncidentalPieData,
+  } = useMemo(() => {
+    const selectedUserObj =
+      userLookupMaps.byId.get(selectedUserFilter) ||
+      userLookupMaps.byName.get(selectedUserFilter.toLowerCase());
+
+    const list = filteredIncidentalJobs
+      .filter((job) => {
+        if (selectedUserFilter === 'Semua') return true;
+        if (!selectedUserObj) return true;
+        if (job.assignmentType === 'specific') {
+          return (
+            job.assignedUserIds?.includes(selectedUserObj.id) ||
+            job.assignedUserNames?.some((n) => n.toLowerCase() === selectedUserObj.name.toLowerCase()) ||
+            false
+          );
+        }
         return (
-          job.assignedUserIds?.includes(selectedIncidentalUserObj.id) ||
-          job.assignedUserNames?.some((n) => n.toLowerCase() === selectedIncidentalUserObj.name.toLowerCase()) ||
-          false
+          job.targetUnit === 'Semua Unit' ||
+          job.targetUnit === 'Semua' ||
+          job.targetUnit === selectedUserObj.unit ||
+          selectedUserObj.unit === 'Semua Unit'
         );
-      }
-      return (
-        job.targetUnit === 'Semua Unit' ||
-        job.targetUnit === 'Semua' ||
-        job.targetUnit === selectedIncidentalUserObj.unit ||
-        selectedIncidentalUserObj.unit === 'Semua Unit'
-      );
-    })
-    .map((job) => {
-      let isJoined = false;
-      let isCompleted = false;
-      if (selectedUserFilter === 'Semua') {
-        isJoined = job.participantIds.length > 0;
-        isCompleted = job.completedUserIds.length > 0;
-      } else if (selectedIncidentalUserObj) {
-        isJoined = job.participantIds.includes(selectedIncidentalUserObj.id);
-        isCompleted = job.completedUserIds.includes(selectedIncidentalUserObj.id);
-      }
-      return { job, isJoined, isCompleted };
-    });
+      })
+      .map((job) => {
+        let isJoined = false;
+        let isCompleted = false;
+        if (selectedUserFilter === 'Semua') {
+          isJoined = job.participantIds.length > 0;
+          isCompleted = job.completedUserIds.length > 0;
+        } else if (selectedUserObj) {
+          isJoined = job.participantIds.includes(selectedUserObj.id);
+          isCompleted = job.completedUserIds.includes(selectedUserObj.id);
+        }
+        return { job, isJoined, isCompleted };
+      });
 
-  const userIncidentalTotalAssigned = Math.max(userIncidentalTasksList.length, 1);
-  const userIncidentalJoinedCount = userIncidentalTasksList.filter((t) => t.isJoined || t.isCompleted).length;
-  const userIncidentalCompletedCount = userIncidentalTasksList.filter((t) => t.isCompleted).length;
-  const userIncidentalMissedCount = Math.max(0, userIncidentalTasksList.length - userIncidentalJoinedCount);
-  
-  const userIncidentalRate = userIncidentalTasksList.length > 0
-    ? Math.round((userIncidentalJoinedCount / userIncidentalTasksList.length) * 100)
-    : 0;
+    const totalAssigned = Math.max(list.length, 1);
+    const joinedCount = list.filter((t) => t.isJoined || t.isCompleted).length;
+    const missedCount = Math.max(0, list.length - joinedCount);
+    const rate = list.length > 0 ? Math.round((joinedCount / list.length) * 100) : 0;
 
-  const userIncidentalPieData = [
-    { name: 'Ikut Serta / Selesai', value: userIncidentalJoinedCount, color: '#10B981' },
-    { name: 'Tidak Ikut / Lewat', value: userIncidentalMissedCount, color: '#EF4444' },
-  ].filter((d) => d.value > 0);
-
-  if (userIncidentalPieData.length === 0) {
-    userIncidentalPieData.push({ name: 'Belum Ada Tugas', value: 1, color: '#94A3B8' });
-  }
-
-  // Job Bareng Detailed Statistics & Participation Breakdown
-  const filteredJobBarengForStats = jobBarengList.filter((job) => {
-    if (selectedDivisionFilter !== 'Semua') {
-      const jDiv = job.division || 'OB';
-      if (jDiv !== 'Semua' && jDiv !== selectedDivisionFilter) return false;
+    const pie = [
+      { name: 'Ikut Serta / Selesai', value: joinedCount, color: '#10B981' },
+      { name: 'Tidak Ikut / Lewat', value: missedCount, color: '#EF4444' },
+    ].filter((d) => d.value > 0);
+    if (pie.length === 0) {
+      pie.push({ name: 'Belum Ada Tugas', value: 1, color: '#94A3B8' });
     }
-    if (selectedUnitFilter !== 'Semua') {
-      if (job.targetUnit !== 'Semua Unit' && job.targetUnit !== 'Semua' && job.targetUnit !== selectedUnitFilter) {
-        return false;
-      }
-    }
-    const jobDate = normalizeDateString(job.date) || normalizeDateString(job.createdAt);
-    if (!isDateInFilter(jobDate)) return false;
-    return true;
-  });
-
-  const jobBarengStats = filteredJobBarengForStats.map((job) => {
-    const eligibleStaff = activeStaffList.filter((u) => {
-      if (job.division && job.division !== 'Semua') {
-        if ((u.division || 'OB') !== job.division) return false;
-      }
-      if (job.assignmentType === 'specific') {
-        return (
-          job.assignedUserIds?.includes(u.id) ||
-          job.assignedUserNames?.some((n) => n.toLowerCase() === u.name.toLowerCase()) ||
-          false
-        );
-      }
-      return (
-        job.targetUnit === 'Semua Unit' ||
-        job.targetUnit === 'Semua' ||
-        u.unit === job.targetUnit ||
-        u.unit === 'Semua Unit'
-      );
-    });
-    const targetCount = Math.max(1, eligibleStaff.length);
-    const joinedCount = job.participantIds.length;
-    const completedCount = job.completedUserIds.length;
-    const participationRate = Math.min(
-      100,
-      Math.round((joinedCount / targetCount) * 100)
-    );
-    const completionRate = Math.min(
-      100,
-      Math.round((completedCount / targetCount) * 100)
-    );
-    const totalPointsAwarded = joinedCount * 5 + completedCount * 10;
-
-    const joinedUsers = activeStaffList.filter((u) =>
-      job.participantIds.includes(u.id)
-    );
-    const completedUsers = activeStaffList.filter((u) =>
-      job.completedUserIds.includes(u.id)
-    );
-    const notJoinedUsers = eligibleStaff.filter(
-      (u) => !job.participantIds.includes(u.id)
-    );
 
     return {
-      job,
-      eligibleStaff,
-      targetCount,
-      joinedCount,
-      completedCount,
-      participationRate,
-      completionRate,
-      totalPointsAwarded,
-      joinedUsers,
-      completedUsers,
-      notJoinedUsers,
+      userIncidentalTasksList: list,
+      userIncidentalTotalAssigned: totalAssigned,
+      userIncidentalJoinedCount: joinedCount,
+      userIncidentalMissedCount: missedCount,
+      userIncidentalRate: rate,
+      userIncidentalPieData: pie,
     };
-  });
+  }, [filteredIncidentalJobs, selectedUserFilter, userLookupMaps]);
+
+  // Job Bareng Detailed Statistics & Participation Breakdown
+  const filteredJobBarengForStats = useMemo(
+    () =>
+      jobBarengList.filter((job) => {
+        if (selectedDivisionFilter !== 'Semua') {
+          const jDiv = job.division || 'OB';
+          if (jDiv !== 'Semua' && jDiv !== selectedDivisionFilter) return false;
+        }
+        if (selectedUnitFilter !== 'Semua') {
+          if (job.targetUnit !== 'Semua Unit' && job.targetUnit !== 'Semua' && job.targetUnit !== selectedUnitFilter) {
+            return false;
+          }
+        }
+        const jobDate = normalizeDateString(job.date) || normalizeDateString(job.createdAt);
+        if (!isDateInFilter(jobDate)) return false;
+        return true;
+      }),
+    [jobBarengList, selectedDivisionFilter, selectedUnitFilter, dateFilterMode, startDate, endDate, todayStr]
+  );
+
+  const jobBarengStats = useMemo(
+    () =>
+      filteredJobBarengForStats.map((job) => {
+        const eligibleStaff = activeStaffList.filter((u) => {
+          if (job.division && job.division !== 'Semua') {
+            if ((u.division || 'OB') !== job.division) return false;
+          }
+          if (job.assignmentType === 'specific') {
+            return (
+              job.assignedUserIds?.includes(u.id) ||
+              job.assignedUserNames?.some((n) => n.toLowerCase() === u.name.toLowerCase()) ||
+              false
+            );
+          }
+          return (
+            job.targetUnit === 'Semua Unit' ||
+            job.targetUnit === 'Semua' ||
+            u.unit === job.targetUnit ||
+            u.unit === 'Semua Unit'
+          );
+        });
+        const targetCount = Math.max(1, eligibleStaff.length);
+        const joinedCount = job.participantIds.length;
+        const completedCount = job.completedUserIds.length;
+        const participationRate = Math.min(100, Math.round((joinedCount / targetCount) * 100));
+        const completionRate = Math.min(100, Math.round((completedCount / targetCount) * 100));
+        const totalPointsAwarded = joinedCount * 5 + completedCount * 10;
+
+        const joinedUsers = activeStaffList.filter((u) => job.participantIds.includes(u.id));
+        const completedUsers = activeStaffList.filter((u) => job.completedUserIds.includes(u.id));
+        const notJoinedUsers = eligibleStaff.filter((u) => !job.participantIds.includes(u.id));
+
+        return {
+          job,
+          eligibleStaff,
+          targetCount,
+          joinedCount,
+          completedCount,
+          participationRate,
+          completionRate,
+          totalPointsAwarded,
+          joinedUsers,
+          completedUsers,
+          notJoinedUsers,
+        };
+      }),
+    [filteredJobBarengForStats, activeStaffList]
+  );
 
   // Handle Create Job Bareng / Tugas Insidental
   const handleSaveJobBareng = (e: React.FormEvent) => {
@@ -1115,71 +1149,124 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     document.body.removeChild(link);
   };
 
-  // Calculate Missed Tasks (Pekerjaan Yang Tidak Dikerjakan) for active staff and coordinators
-  const staffUsers = allUsers.filter(
-    (u) =>
-      (u.role === 'user' || u.role === 'kordinator') &&
-      u.status === 'Aktif' &&
-      (selectedDivisionFilter === 'Semua' || (u.division || 'OB') === selectedDivisionFilter)
-  );
+  // Calculate Missed Tasks (Pekerjaan Yang Tidak Dikerjakan) ONLY when rekap_tugas tab is active, with O(N) indexing
   const isSelectedDateDayOff = StorageService.isDayOffToday(startDate);
 
-  const missedTasksSummary = staffUsers.map((user) => {
-    const userMasterDaily = masterTasks.filter(
-      (m) => m.category === 'Harian' && isMasterTaskActive(m) && isTaskAssignedToUser(m, user)
+  const missedTasksSummary = useMemo(() => {
+    if (adminTab !== 'rekap_tugas') return [];
+
+    const staffUsers = allUsers.filter(
+      (u) =>
+        (u.role === 'user' || u.role === 'kordinator') &&
+        u.status === 'Aktif' &&
+        (selectedDivisionFilter === 'Semua' || (u.division || 'OB') === selectedDivisionFilter)
     );
 
-    // Check if user has an approved or submitted Dinas Luar on the selected date
-    const userDinasOnDate = dinasRequests.find(
-      (d) =>
-        (d.userId === user.id || d.userName === user.name) &&
-        (d.date === startDate || d.date?.startsWith(startDate)) &&
-        (d.status === 'Disetujui' || d.status === 'Pending')
-    );
-    const isUserOnDinas = !!userDinasOnDate;
-
-    const userSubmittedTaskIds = new Set(
-      taskLogs
-        .filter(
-          (l) =>
-            (l.userId === user.id || (l.userName && l.userName.toLowerCase() === user.name.toLowerCase())) &&
-            (l.date === startDate || l.timestamp?.startsWith(startDate)) &&
-            (l.status === 'Selesai' || l.status === 'Terlambat')
-        )
-        .map((l) => l.taskId)
-    );
-    const missedList =
-      isUserOnDinas || isSelectedDateDayOff
-        ? []
-        : userMasterDaily.filter((m) => !userSubmittedTaskIds.has(m.id));
-
-    const totalAssigned = userMasterDaily.length;
-    const completedCount = userSubmittedTaskIds.size;
-    const missedCount =
-      isSelectedDateDayOff || isUserOnDinas
-        ? 0
-        : Math.max(0, totalAssigned - completedCount);
-
-    let complianceRate = 100;
-    if (isUserOnDinas || isSelectedDateDayOff) {
-      complianceRate = 100;
-    } else if (totalAssigned > 0) {
-      complianceRate = Math.min(100, Math.round((completedCount / totalAssigned) * 100));
-    } else {
-      complianceRate = completedCount > 0 ? 100 : 0;
+    // Single pass index of submitted taskIds for startDate by userId and lowercased userName
+    const submittedByUserId = new Map<string, Set<string>>();
+    const submittedByUserName = new Map<string, Set<string>>();
+    for (const l of taskLogs) {
+      if (l.status !== 'Selesai' && l.status !== 'Terlambat') continue;
+      if (l.date !== startDate && !l.timestamp?.startsWith(startDate)) continue;
+      if (l.userId) {
+        let s = submittedByUserId.get(l.userId);
+        if (!s) {
+          s = new Set<string>();
+          submittedByUserId.set(l.userId, s);
+        }
+        s.add(l.taskId);
+      }
+      if (l.userName) {
+        const lowerName = l.userName.toLowerCase();
+        let s = submittedByUserName.get(lowerName);
+        if (!s) {
+          s = new Set<string>();
+          submittedByUserName.set(lowerName, s);
+        }
+        s.add(l.taskId);
+      }
     }
 
-    return {
-      user,
-      totalAssigned,
-      completedCount,
-      missedCount,
-      missedTasks: missedList,
-      isDinas: isUserOnDinas,
-      dinasInfo: userDinasOnDate,
-      complianceRate,
-    };
-  });
+    return staffUsers.map((user) => {
+      const userMasterDaily = activeDailyMasterTasks.filter((m) => isTaskAssignedToUser(m, user));
+
+      const userDinasOnDate = dinasRequests.find(
+        (d) =>
+          (d.userId === user.id || d.userName === user.name) &&
+          (d.date === startDate || d.date?.startsWith(startDate)) &&
+          (d.status === 'Disetujui' || d.status === 'Pending')
+      );
+      const isUserOnDinas = !!userDinasOnDate;
+
+      const userSubmittedTaskIds = new Set<string>([
+        ...(submittedByUserId.get(user.id) || []),
+        ...(submittedByUserName.get(user.name.toLowerCase()) || []),
+      ]);
+
+      const missedList =
+        isUserOnDinas || isSelectedDateDayOff
+          ? []
+          : userMasterDaily.filter((m) => !userSubmittedTaskIds.has(m.id));
+
+      const totalAssigned = userMasterDaily.length;
+      const completedCount = userSubmittedTaskIds.size;
+      const missedCount =
+        isSelectedDateDayOff || isUserOnDinas
+          ? 0
+          : Math.max(0, totalAssigned - completedCount);
+
+      let complianceRate = 100;
+      if (isUserOnDinas || isSelectedDateDayOff) {
+        complianceRate = 100;
+      } else if (totalAssigned > 0) {
+        complianceRate = Math.min(100, Math.round((completedCount / totalAssigned) * 100));
+      } else {
+        complianceRate = completedCount > 0 ? 100 : 0;
+      }
+
+      return {
+        user,
+        totalAssigned,
+        completedCount,
+        missedCount,
+        missedTasks: missedList,
+        isDinas: isUserOnDinas,
+        dinasInfo: userDinasOnDate,
+        complianceRate,
+      };
+    });
+  }, [adminTab, allUsers, selectedDivisionFilter, activeDailyMasterTasks, dinasRequests, taskLogs, startDate, isSelectedDateDayOff]);
+
+  const evalWeeklyScoresList = useMemo(
+    () =>
+      weeklyScores.filter((w) => {
+        const u = userLookupMaps.byId.get(w.userId);
+        if (isKepalaUnit) return u?.unit === activeUser.unit || w.unit === activeUser.unit;
+        return u?.division !== 'PLH';
+      }),
+    [weeklyScores, userLookupMaps, isKepalaUnit, activeUser.unit]
+  );
+
+  const filteredMasterTasksList = useMemo(() => {
+    const filterAss = taskAssigneeFilter.trim().toLowerCase();
+    return masterTasks.filter((t) => {
+      if (masterTaskDivisionFilter !== 'Semua' && (t.division || 'OB') !== masterTaskDivisionFilter) {
+        return false;
+      }
+      if (selectedUnitFilter !== 'Semua' && t.unit !== selectedUnitFilter && t.unit !== 'Semua Unit') {
+        return false;
+      }
+      if (taskAssigneeFilter !== 'Semua') {
+        const tAss = (t.assignee || 'Semua Petugas').trim().toLowerCase();
+        if (filterAss === 'semua petugas') {
+          if (tAss !== 'semua petugas' && tAss !== '') return false;
+        } else {
+          if (!tAss.includes(filterAss) && !filterAss.includes(tAss)) return false;
+        }
+      }
+      return true;
+    });
+  }, [masterTasks, masterTaskDivisionFilter, selectedUnitFilter, taskAssigneeFilter]);
 
   // Holiday Configuration Handlers
   const handleToggleHolidayToday = () => {
@@ -1792,6 +1879,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         outerRadius={85}
                         paddingAngle={4}
                         dataKey="value"
+                        isAnimationActive={false}
                       >
                         {statusPieData.map((entry, index) => (
                           <Cell key={`cell-${index}`} fill={entry.color} />
@@ -1849,6 +1937,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       outerRadius={85}
                       paddingAngle={4}
                       dataKey="value"
+                      isAnimationActive={false}
                     >
                       {completionPieData.map((entry, index) => (
                         <Cell key={`comp-cell-${index}`} fill={entry.color} />
@@ -2054,6 +2143,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         outerRadius={80}
                         paddingAngle={4}
                         dataKey="value"
+                        isAnimationActive={false}
                       >
                         {userIncidentalPieData.map((entry, index) => (
                           <Cell key={`inc-pie-${index}`} fill={entry.color} />
@@ -2253,7 +2343,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
                   {filteredTaskLogs.length > 0 ? (
-                    filteredTaskLogs.map((log) => (
+                    filteredTaskLogs.slice(0, rekapVisibleCount).map((log) => (
                       <tr key={log.id} className="hover:bg-slate-50/80 transition">
                         <td className="p-3 whitespace-nowrap">
                           <div className="font-bold text-slate-900">{log.date}</div>
@@ -2384,6 +2474,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </tbody>
               </table>
             </div>
+            {filteredTaskLogs.length > rekapVisibleCount && (
+              <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 text-xs">
+                <span className="text-slate-600 font-medium">
+                  Menampilkan {Math.min(rekapVisibleCount, filteredTaskLogs.length)} dari {filteredTaskLogs.length} log tugas
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRekapVisibleCount((c) => c + 50)}
+                  className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold transition cursor-pointer"
+                >
+                  Tampilkan 50 Log Berikutnya ({filteredTaskLogs.length - rekapVisibleCount} lagi)
+                </button>
+              </div>
+            )}
           </div>
 
           {/* MISSED TASKS SECTION: Rekap Pekerjaan Yang Tidak Dikerjakan */}
@@ -2536,7 +2640,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* Job Bareng Cards List with live participant tracking and percentage calculations */}
           <div className="space-y-3">
-            {jobBarengStats.map(({ job, targetCount, joinedCount, completedCount, participationRate, completionRate, totalPointsAwarded, joinedUsers, completedUsers, notJoinedUsers }) => (
+            {jobBarengStats.slice(0, jobBarengVisibleCount).map(({ job, targetCount, joinedCount, completedCount, participationRate, completionRate, totalPointsAwarded, joinedUsers, completedUsers, notJoinedUsers }) => (
               <div
                 key={job.id}
                 className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5 text-xs"
@@ -2676,6 +2780,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
             ))}
+            {jobBarengStats.length > jobBarengVisibleCount && (
+              <button
+                type="button"
+                onClick={() => setJobBarengVisibleCount((c) => c + 20)}
+                className="w-full py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer"
+              >
+                Tampilkan Lebih Banyak ({jobBarengStats.length - jobBarengVisibleCount} Job Bareng lagi)
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -3099,21 +3212,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
               </div>
               <span className="px-3 py-1 bg-indigo-50 text-indigo-900 border border-indigo-200 font-bold rounded-xl text-xs">
-                {weeklyScores.filter((w) => {
-                  const u = allUsers.find((usr) => usr.id === w.userId);
-                  if (isKepalaUnit) return u?.unit === activeUser.unit || w.unit === activeUser.unit;
-                  return u?.division !== 'PLH';
-                }).length} Data Tercatat
+                {evalWeeklyScoresList.length} Data Tercatat
               </span>
             </div>
 
             <div className="space-y-3">
-              {weeklyScores
-                .filter((w) => {
-                  const u = allUsers.find((usr) => usr.id === w.userId);
-                  if (isKepalaUnit) return u?.unit === activeUser.unit || w.unit === activeUser.unit;
-                  return u?.division !== 'PLH';
-                })
+              {evalWeeklyScoresList
+                .slice(0, evalVisibleCount)
                 .map((ws) => {
                   const isExpanded = evalExpandedScoreId === ws.id;
                   const formattedDate = ws.saturdayDate ? formatSaturdayDate(ws.saturdayDate) : (ws.dateRange || 'Pekan Evaluasi');
@@ -3218,6 +3323,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   );
                 })}
+              {evalWeeklyScoresList.length > evalVisibleCount && (
+                <button
+                  type="button"
+                  onClick={() => setEvalVisibleCount((c) => c + 25)}
+                  className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                >
+                  Tampilkan Lebih Banyak ({evalWeeklyScoresList.length - evalVisibleCount} evaluasi lagi)
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -3598,50 +3712,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="ml-auto text-slate-500 font-semibold text-[11px]">
               Total Master Task:{' '}
               <strong className="text-slate-800 font-black">
-                {
-                  masterTasks.filter((t) => {
-                    if (masterTaskDivisionFilter !== 'Semua' && (t.division || 'OB') !== masterTaskDivisionFilter) {
-                      return false;
-                    }
-                    if (selectedUnitFilter !== 'Semua' && t.unit !== selectedUnitFilter && t.unit !== 'Semua Unit') {
-                      return false;
-                    }
-                    if (taskAssigneeFilter !== 'Semua') {
-                      const tAss = (t.assignee || 'Semua Petugas').trim().toLowerCase();
-                      const filterAss = taskAssigneeFilter.trim().toLowerCase();
-                      if (filterAss === 'semua petugas') {
-                        if (tAss !== 'semua petugas' && tAss !== '') return false;
-                      } else {
-                        if (!tAss.includes(filterAss) && !filterAss.includes(tAss)) return false;
-                      }
-                    }
-                    return true;
-                  }).length
-                }
+                {filteredMasterTasksList.length}
               </strong>
             </div>
           </div>
 
           <div className="space-y-2.5">
-            {masterTasks
-              .filter((t) => {
-                if (masterTaskDivisionFilter !== 'Semua' && (t.division || 'OB') !== masterTaskDivisionFilter) {
-                  return false;
-                }
-                if (selectedUnitFilter !== 'Semua' && t.unit !== selectedUnitFilter && t.unit !== 'Semua Unit') {
-                  return false;
-                }
-                if (taskAssigneeFilter !== 'Semua') {
-                  const tAss = (t.assignee || 'Semua Petugas').trim().toLowerCase();
-                  const filterAss = taskAssigneeFilter.trim().toLowerCase();
-                  if (filterAss === 'semua petugas') {
-                    if (tAss !== 'semua petugas' && tAss !== '') return false;
-                  } else {
-                    if (!tAss.includes(filterAss) && !filterAss.includes(tAss)) return false;
-                  }
-                }
-                return true;
-              })
+            {filteredMasterTasksList
+              .slice(0, masterTaskVisibleCount)
               .map((t) => {
                 const isActive = isMasterTaskActive(t);
                 return (
@@ -3770,6 +3848,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 );
               })}
+            {filteredMasterTasksList.length > masterTaskVisibleCount && (
+              <button
+                type="button"
+                onClick={() => setMasterTaskVisibleCount((c) => c + 30)}
+                className="w-full py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs transition cursor-pointer"
+              >
+                Tampilkan Lebih Banyak ({filteredMasterTasksList.length - masterTaskVisibleCount} Master Task lagi)
+              </button>
+            )}
           </div>
         </div>
       )}

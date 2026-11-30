@@ -92,6 +92,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
   const [showWoPdfModal, setShowWoPdfModal] = useState(false);
   const [treeInitialId, setTreeInitialId] = useState<string | undefined>(undefined);
   const [treeInitialAction, setTreeInitialAction] = useState<'inspect' | 'treatment' | 'history' | undefined>(undefined);
+  const [submittedVisibleCount, setSubmittedVisibleCount] = useState<number>(20);
+  const [receivedVisibleCount, setReceivedVisibleCount] = useState<number>(20);
 
   const today = getJakartaDateString();
   const currentHour = getJakartaHour();
@@ -531,18 +533,9 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
   };
 
   const renderTaskItem = (task: MasterTask, isPreReadinessSection = false) => {
-    // Robust task log matching by task ID or title + timing
+    // Robust task log matching by task ID or title + timing using already-filtered userTodayLogs
     const existingLog = userTodayLogs.find(
       (l) => doesLogMatchTask(l, task)
-    ) || taskLogs.find(
-      (l) =>
-        (isSameDay(l.date, today) || (l.timestamp && isSameDay(l.timestamp, today))) &&
-        (l.userId === activeUser.id ||
-          (l.userName && activeUser.name && l.userName.trim().toLowerCase() === activeUser.name.trim().toLowerCase()) ||
-          (activeUser.username && l.userId === activeUser.username) ||
-          (activeUser.username && l.userName && l.userName.trim().toLowerCase() === activeUser.username.trim().toLowerCase()) ||
-          (activeUser.id && l.userName && l.userName.trim().toLowerCase() === activeUser.id.trim().toLowerCase())) &&
-        doesLogMatchTask(l, task)
     );
 
     const isCompleted =
@@ -704,6 +697,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                     <img
                       src={formatGoogleDriveImageUrl(task.standardPhotoUrl)}
                       alt={`Standar Kebersihan - ${task.title}`}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-28 sm:h-32 object-cover group-hover:scale-105 transition-transform duration-200"
                     />
                     <div className="absolute inset-0 bg-black/20 group-hover:bg-black/10 transition-colors flex items-end p-1.5">
@@ -1402,29 +1397,32 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
               </div>
 
               {/* Progress Bar Ceklis Mingguan */}
-              {userAreaTrees.length > 0 && (
-                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 flex items-center justify-between text-xs gap-3 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span className="text-slate-700 font-semibold text-[11px]">
-                      Pengecekan Minggu Ini (Reset Tiap Senin):
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-emerald-800 text-[11px]">
-                      {userAreaTrees.filter((t) => getTreeWeeklyCheckStatus(t).isCheckedThisWeek).length} / {userAreaTrees.length} Pohon Selesai Dicek
-                    </span>
-                    <div className="w-24 h-2 bg-slate-200 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-600 rounded-full transition-all"
-                        style={{
-                          width: `${(userAreaTrees.filter((t) => getTreeWeeklyCheckStatus(t).isCheckedThisWeek).length / Math.max(1, userAreaTrees.length)) * 100}%`,
-                        }}
-                      />
+              {userAreaTrees.length > 0 && (() => {
+                const checkedCount = userAreaTrees.filter((t) => getTreeWeeklyCheckStatus(t).isCheckedThisWeek).length;
+                return (
+                  <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 flex items-center justify-between text-xs gap-3 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <span className="text-slate-700 font-semibold text-[11px]">
+                        Pengecekan Minggu Ini (Reset Tiap Senin):
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-emerald-800 text-[11px]">
+                        {checkedCount} / {userAreaTrees.length} Pohon Selesai Dicek
+                      </span>
+                      <div className="w-24 h-2 bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 rounded-full transition-all"
+                          style={{
+                            width: `${(checkedCount / Math.max(1, userAreaTrees.length)) * 100}%`,
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Daftar Pohon sebagai Work Order Mingguan Biasa */}
               <div className="space-y-2.5 pt-1">
@@ -1482,6 +1480,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                               <img
                                 src={formatGoogleDriveImageUrl(displayPhoto)}
                                 alt={tree.treeName}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-14 h-14 rounded-lg object-cover border border-slate-300 shrink-0 shadow-2xs"
                               />
                               <div className="text-[10.5px] text-slate-600 space-y-0.5">
@@ -1691,7 +1691,7 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
             {inspectionSubTab === 'submitted' && (
               <div className="space-y-3 animate-in fade-in duration-150">
                 {mySubmittedInspections.length > 0 ? (
-                  mySubmittedInspections.map((insp) => {
+                  mySubmittedInspections.slice(0, submittedVisibleCount).map((insp) => {
                     const isCompliant =
                       insp.status === 'Sesuai Standar Kebersihan' ||
                       insp.status === 'Sesuai Standar SOP' ||
@@ -1750,6 +1750,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                             <img
                               src={formatGoogleDriveImageUrl(insp.photoUrl)}
                               alt="Foto Bukti Inspeksi"
+                              loading="lazy"
+                              decoding="async"
                               className="w-12 h-12 object-cover rounded-md border border-sky-300 shrink-0 cursor-pointer shadow-xs"
                               onClick={() => setSelectedPhotoPreview(insp.photoUrl!)}
                             />
@@ -1815,6 +1817,15 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                     </p>
                   </div>
                 )}
+                {mySubmittedInspections.length > submittedVisibleCount && (
+                  <button
+                    type="button"
+                    onClick={() => setSubmittedVisibleCount((c) => c + 20)}
+                    className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                  >
+                    Tampilkan Lebih Banyak ({mySubmittedInspections.length - submittedVisibleCount} lagi)
+                  </button>
+                )}
               </div>
             )}
 
@@ -1822,7 +1833,7 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
             {inspectionSubTab === 'received' && (
               <div className="space-y-3 animate-in fade-in duration-150">
                 {myReceivedInspections.length > 0 ? (
-                  myReceivedInspections.map((insp) => (
+                  myReceivedInspections.slice(0, receivedVisibleCount).map((insp) => (
                     <div
                       key={insp.id}
                       className="bg-white border border-slate-200/80 rounded-xl p-3.5 sm:p-4 shadow-xs space-y-2.5 text-xs"
@@ -1863,6 +1874,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                           <img
                             src={formatGoogleDriveImageUrl(insp.photoUrl)}
                             alt="Foto Temuan Inspeksi"
+                            loading="lazy"
+                            decoding="async"
                             className="w-12 h-12 object-cover rounded-md border border-sky-300 shrink-0 cursor-pointer"
                             onClick={() => setSelectedPhotoPreview(insp.photoUrl!)}
                           />
@@ -1916,6 +1929,15 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                   <div className="p-6 text-center text-slate-400 bg-white border border-slate-200/80 rounded-xl text-xs">
                     Belum ada catatan inspeksi yang ditujukan untuk Anda.
                   </div>
+                )}
+                {myReceivedInspections.length > receivedVisibleCount && (
+                  <button
+                    type="button"
+                    onClick={() => setReceivedVisibleCount((c) => c + 20)}
+                    className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+                  >
+                    Tampilkan Lebih Banyak ({myReceivedInspections.length - receivedVisibleCount} lagi)
+                  </button>
                 )}
               </div>
             )}
