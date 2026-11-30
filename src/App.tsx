@@ -716,6 +716,7 @@ export default function App() {
             onOpenPeerInspectionModal={() => setIsPeerInspectionModalOpen(true)}
             onSubmitWeeklyScore={handleSubmitWeeklyScore}
             onVerifyTaskLog={handleVerifyTaskLog}
+            onRefreshFromStorage={refreshAllStateFromStorage}
           />
         ) : (
           <UserTaskView
@@ -731,6 +732,7 @@ export default function App() {
             onCompleteJobBareng={handleCompleteJobBareng}
             onOpenDinasModal={() => setIsDinasModalOpen(true)}
             onOpenPeerInspectionModal={() => setIsPeerInspectionModalOpen(true)}
+            onRefreshFromStorage={refreshAllStateFromStorage}
           />
         )}
       </main>

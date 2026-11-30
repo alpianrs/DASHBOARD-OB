@@ -83,7 +83,8 @@ import { GOOGLE_APPS_SCRIPT_CODE, GoogleSheetsService } from '../services/google
 import { MasjidRollingCard } from './MasjidRollingCard';
 import { TreeWorkOrderView } from './TreeWorkOrderView';
 import { InitiativeDiagramSection } from './InitiativeDiagramSection';
-import { generateJobBarengPdf, generateWorkOrderSummaryPdf, printHtmlAsPdf } from '../utils/pdfGenerator';
+import { WorkOrderPdfFilterModal } from './WorkOrderPdfFilterModal';
+import { generateJobBarengPdf, printHtmlAsPdf } from '../utils/pdfGenerator';
 import {
   formatGoogleDriveImageUrl,
   getGoogleDriveViewLink,
@@ -178,7 +179,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string>('Semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [isPreparingPdf, setIsPreparingPdf] = useState<boolean>(false);
+  const [showWoPdfModal, setShowWoPdfModal] = useState<boolean>(false);
 
   const triggerBackgroundFullHistoryPull = (checkDateStr?: string) => {
     const sevenDaysAgo = new Date();
@@ -193,58 +194,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         })
         .catch(console.warn);
     }
-  };
-
-  const handleDownloadWorkOrderPdf = async () => {
-    if (isPreparingPdf) return;
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-    const thresholdStr = getJakartaDateString(sevenDaysAgo);
-    const needsFullHistory =
-      dateFilterMode === 'all' ||
-      dateFilterMode === 'month' ||
-      (startDate && startDate < thresholdStr);
-
-    if (needsFullHistory) {
-      setIsPreparingPdf(true);
-      try {
-        const res = await GoogleSheetsService.pullAllHistoryFromSheets();
-        if (res.success && onRefreshFromStorage) {
-          onRefreshFromStorage();
-        }
-      } catch (err) {
-        console.warn('Full history pull before PDF failed:', err);
-      } finally {
-        setIsPreparingPdf(false);
-      }
-    }
-
-    const latestLogs = needsFullHistory ? StorageService.getTaskLogs() : taskLogs;
-    const latestMasterTasks = needsFullHistory ? StorageService.getMasterTasks() : masterTasks;
-    const latestJobBareng = needsFullHistory ? StorageService.getJobBareng() : jobBarengList;
-    const latestUsers = needsFullHistory ? StorageService.getUsers() : allUsers;
-
-    const effectiveStart = dateFilterMode === 'all' ? '' : startDate;
-    const effectiveEnd = dateFilterMode === 'all' ? '' : endDate;
-
-    const html = generateWorkOrderSummaryPdf(
-      latestLogs,
-      latestMasterTasks,
-      latestJobBareng,
-      latestUsers,
-      {
-        division: selectedDivisionFilter,
-        startDate: effectiveStart,
-        endDate: effectiveEnd,
-        unitFilter: selectedUnitFilter,
-        statusFilter: selectedStatusFilter,
-        staffName: selectedUserFilter !== 'Semua' ? selectedUserFilter : undefined,
-      }
-    );
-    printHtmlAsPdf(
-      html,
-      `Rekap_WorkOrder_${selectedDivisionFilter === 'OB' ? 'OB_OG' : selectedDivisionFilter}_${effectiveStart || 'Semua_Waktu'}_sd_${effectiveEnd || 'Sekarang'}`
-    );
   };
 
   // Holiday / Schedule Configuration State
@@ -1718,13 +1667,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* Action Download PDF Work Order SPK */}
             <button
               type="button"
-              disabled={isPreparingPdf}
-              onClick={handleDownloadWorkOrderPdf}
-              className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs text-xs whitespace-nowrap"
-              title="Cetak & Unduh Dokumen PDF Rekapitulasi Work Order Tugas Harian / Mingguan"
+              onClick={() => setShowWoPdfModal(true)}
+              className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs text-xs whitespace-nowrap"
+              title="Pilih filter Harian, Mingguan, atau Bulanan sebelum mengunduh PDF Work Order"
             >
               <Printer className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{isPreparingPdf ? '⏳ Menarik Riwayat...' : '📄 Cetak PDF Work Order'}</span>
+              <span>📄 Cetak PDF Work Order</span>
             </button>
           </div>
         </div>
@@ -2276,13 +2224,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             <button
               type="button"
-              disabled={isPreparingPdf}
-              onClick={handleDownloadWorkOrderPdf}
-              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs whitespace-nowrap text-xs"
-              title="Unduh Rekap Work Order & SPK Tugas Seluruh OB & PLH dalam Format PDF Resmi"
+              onClick={() => setShowWoPdfModal(true)}
+              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs whitespace-nowrap text-xs"
+              title="Pilih filter Harian, Mingguan, atau Bulanan sebelum mengunduh PDF Work Order"
             >
               <Printer className="w-3.5 h-3.5 text-emerald-200" />
-              <span>{isPreparingPdf ? '⏳ Menarik Riwayat...' : '📄 Unduh PDF Work Order'}</span>
+              <span>📄 Unduh PDF Work Order</span>
             </button>
           </div>
 
@@ -5306,6 +5253,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Filter Unduh PDF Work Order (Harian / Mingguan / Bulanan / Semua Waktu) */}
+      <WorkOrderPdfFilterModal
+        isOpen={showWoPdfModal}
+        onClose={() => setShowWoPdfModal(false)}
+        allUsers={allUsers}
+        onRefreshFromStorage={onRefreshFromStorage}
+        initialDivision={selectedDivisionFilter}
+        lockedDivision={isKepalaUnit ? 'OB' : undefined}
+        initialUnit={selectedUnitFilter}
+        lockedUnit={kepalaUnitLockedUnit || undefined}
+        initialStatus={selectedStatusFilter}
+        initialStaffName={selectedUserFilter !== 'Semua' ? selectedUserFilter : undefined}
+        initialStartDate={startDate}
+        initialEndDate={endDate}
+        initialPeriodType={
+          dateFilterMode === 'all'
+            ? 'all'
+            : dateFilterMode === 'month'
+            ? 'monthly'
+            : dateFilterMode === '7days' || dateFilterMode === 'custom'
+            ? 'weekly'
+            : 'daily'
+        }
+      />
     </div>
   );
 };

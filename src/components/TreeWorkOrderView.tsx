@@ -287,9 +287,10 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
   const [isSyncingAllTrees, setIsSyncingAllTrees] = useState<boolean>(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
 
-  // Modal Filter & Unduh Dokumen PDF History Penanganan (Mingguan / Bulanan / Multi-Staff)
+  // Modal Filter & Unduh Dokumen PDF History Penanganan (Harian / Mingguan / Bulanan / Multi-Staff)
   const [showPdfFilterModal, setShowPdfFilterModal] = useState<boolean>(false);
-  const [pdfPeriodType, setPdfPeriodType] = useState<'weekly' | 'monthly' | 'all'>('weekly');
+  const [pdfPeriodType, setPdfPeriodType] = useState<'daily' | 'weekly' | 'monthly' | 'all'>('weekly');
+  const [pdfDailyDate, setPdfDailyDate] = useState<string>(() => getJakartaDateString());
   const [pdfStartDate, setPdfStartDate] = useState<string>(() => getMondayOfWeek());
   const [pdfEndDate, setPdfEndDate] = useState<string>(() => getSundayOfWeek(getMondayOfWeek()));
   const [pdfStartMonth, setPdfStartMonth] = useState<string>(() => {
@@ -1479,7 +1480,7 @@ function setupTabWorkOrderPohon() {
     return list.length;
   }, [orders, pdfAreaSelection, pdfHandlerSelection, pdfSelectedStaff]);
 
-  // Unduh & Cetak PDF Dokumen Resmi dengan Filter Periode (Mingguan / Bulanan / All) & Multi-Staff PLH
+  // Unduh & Cetak PDF Dokumen Resmi dengan Filter Periode (Harian / Mingguan / Bulanan / All) & Multi-Staff PLH
   const handleGenerateFilteredPdf = async () => {
     if (isGeneratingPdf) return;
 
@@ -1489,6 +1490,7 @@ function setupTabWorkOrderPohon() {
     const needsFullHistory =
       pdfPeriodType === 'all' ||
       pdfPeriodType === 'monthly' ||
+      (pdfPeriodType === 'daily' && Boolean(pdfDailyDate) && pdfDailyDate < thresholdStr) ||
       (pdfPeriodType === 'weekly' && Boolean(pdfStartDate) && pdfStartDate < thresholdStr);
 
     let activeOrders = orders;
@@ -1554,8 +1556,18 @@ function setupTabWorkOrderPohon() {
 
     const html = generateTreeAreaReportPdf(areaTitle, targetOrders, staff, {
       periodType: pdfPeriodType,
-      startDate: pdfPeriodType === 'weekly' ? pdfStartDate || undefined : undefined,
-      endDate: pdfPeriodType === 'weekly' ? pdfEndDate || undefined : undefined,
+      startDate:
+        pdfPeriodType === 'daily'
+          ? pdfDailyDate || undefined
+          : pdfPeriodType === 'weekly'
+          ? pdfStartDate || undefined
+          : undefined,
+      endDate:
+        pdfPeriodType === 'daily'
+          ? pdfDailyDate || undefined
+          : pdfPeriodType === 'weekly'
+          ? pdfEndDate || undefined
+          : undefined,
       weekLabel: pdfPeriodType === 'weekly' ? 'Siklus Mingguan' : undefined,
       startMonth: pdfPeriodType === 'monthly' ? pdfStartMonth || undefined : undefined,
       endMonth: pdfPeriodType === 'monthly' ? pdfEndMonth || undefined : undefined,
@@ -1564,7 +1576,9 @@ function setupTabWorkOrderPohon() {
     });
 
     const periodFileName =
-      pdfPeriodType === 'weekly'
+      pdfPeriodType === 'daily'
+        ? `Harian_${pdfDailyDate || getJakartaDateString()}`
+        : pdfPeriodType === 'weekly'
         ? `Mingguan_${pdfStartDate || 'Awal'}_sd_${pdfEndDate || 'Akhir'}`
         : pdfPeriodType === 'monthly'
         ? `Bulanan_${pdfStartMonth || 'Awal'}_sd_${pdfEndMonth || 'Sekarang'}`
@@ -5940,14 +5954,25 @@ mt-plh-02\tPemangkasan Rumput & Pruning Dahan Bawah\tSemua Unit\tMingguan\tanyti
                 </div>
               </div>
 
-              {/* 3. Filter Periode Laporan: Mingguan vs Bulanan vs All */}
+              {/* 3. Filter Periode Laporan: Harian vs Mingguan vs Bulanan vs All */}
               <div className="p-3.5 bg-sky-50/70 border border-sky-200 rounded-2xl space-y-3">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <label className="block text-xs font-extrabold text-sky-950 flex items-center gap-1.5">
                     <Calendar className="w-4 h-4 text-sky-700" />
                     <span>3. Filter Siklus Periode Laporan:</span>
                   </label>
-                  <div className="inline-flex rounded-lg border border-sky-300 p-0.5 bg-sky-100/70">
+                  <div className="inline-flex flex-wrap rounded-lg border border-sky-300 p-0.5 bg-sky-100/70">
+                    <button
+                      type="button"
+                      onClick={() => setPdfPeriodType('daily')}
+                      className={`px-2.5 py-1 text-[10.5px] font-bold rounded-md transition cursor-pointer ${
+                        pdfPeriodType === 'daily'
+                          ? 'bg-sky-600 text-white shadow-2xs'
+                          : 'text-sky-900 hover:bg-sky-200/60'
+                      }`}
+                    >
+                      📆 Harian
+                    </button>
                     <button
                       type="button"
                       onClick={() => setPdfPeriodType('weekly')}
@@ -5983,6 +6008,49 @@ mt-plh-02\tPemangkasan Rumput & Pruning Dahan Bawah\tSemua Unit\tMingguan\tanyti
                     </button>
                   </div>
                 </div>
+
+                {/* Sub-panel Harian */}
+                {pdfPeriodType === 'daily' && (
+                  <div className="space-y-2.5 bg-white p-3 rounded-xl border border-sky-200">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] text-slate-500 font-bold mr-1">Preset Hari:</span>
+                      <button
+                        type="button"
+                        onClick={() => setPdfDailyDate(getJakartaDateString())}
+                        className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 cursor-pointer"
+                      >
+                        Hari Ini
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() - 1);
+                          setPdfDailyDate(getJakartaDateString(d));
+                        }}
+                        className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                      >
+                        Kemarin
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Pilih Tanggal Laporan Harian:
+                      </label>
+                      <input
+                        type="date"
+                        value={pdfDailyDate}
+                        onChange={(e) => setPdfDailyDate(e.target.value)}
+                        className="w-full sm:w-64 px-3 py-2 rounded-xl border border-sky-300 bg-white text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-sky-500 shadow-2xs"
+                      />
+                    </div>
+
+                    <div className="text-[10.5px] text-sky-800 bg-sky-50 border border-sky-200 p-2 rounded-lg font-medium">
+                      📆 Tanggal Terpilih: <strong>{formatJakartaDisplayDate(pdfDailyDate)}</strong>
+                    </div>
+                  </div>
+                )}
 
                 {/* Sub-panel Mingguan */}
                 {pdfPeriodType === 'weekly' && (
@@ -6179,7 +6247,9 @@ mt-plh-02\tPemangkasan Rumput & Pruning Dahan Bawah\tSemua Unit\tMingguan\tanyti
                 <div className="flex items-center justify-between text-slate-600">
                   <span>Periode Laporan:</span>
                   <strong className="text-sky-700">
-                    {pdfPeriodType === 'weekly'
+                    {pdfPeriodType === 'daily'
+                      ? `Harian (${formatJakartaDisplayDate(pdfDailyDate)})`
+                      : pdfPeriodType === 'weekly'
                       ? `Mingguan (${formatJakartaDisplayDate(pdfStartDate)} s/d ${formatJakartaDisplayDate(pdfEndDate)})`
                       : pdfPeriodType === 'monthly'
                       ? `Bulanan (${pdfStartMonth} s/d ${pdfEndMonth})`

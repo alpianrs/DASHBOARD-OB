@@ -46,7 +46,8 @@ import { GoogleSheetsService } from '../services/googleSheets';
 import { JobBarengCard } from './JobBarengCard';
 import { MasjidRollingCard } from './MasjidRollingCard';
 import { TreeWorkOrderView, getTreeWeeklyCheckStatus } from './TreeWorkOrderView';
-import { sanitizePlhStaffName, generateWorkOrderSummaryPdf, printHtmlAsPdf } from '../utils/pdfGenerator';
+import { WorkOrderPdfFilterModal } from './WorkOrderPdfFilterModal';
+import { sanitizePlhStaffName } from '../utils/pdfGenerator';
 import { isAreaOnMasjidDutyThisWeek, getMasjidRollingSchedule } from '../utils/masjidRolling';
 import { formatGoogleDriveImageUrl, getGoogleDriveViewLink } from '../utils/driveHelper';
 import { parseInstructionSteps } from '../utils/instructionHelper';
@@ -65,6 +66,7 @@ interface UserTaskViewProps {
   onCompleteJobBareng: (job: JobBareng) => void;
   onOpenDinasModal: () => void;
   onOpenPeerInspectionModal?: () => void;
+  onRefreshFromStorage?: () => void;
 }
 
 export const UserTaskView: React.FC<UserTaskViewProps> = ({
@@ -80,12 +82,14 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
   onCompleteJobBareng,
   onOpenDinasModal,
   onOpenPeerInspectionModal,
+  onRefreshFromStorage,
 }) => {
   const [activeTab, setActiveTab] = useState<'harian' | 'mingguan' | 'bulanan' | 'riwayat'>('harian');
   const [inspectionSubTab, setInspectionSubTab] = useState<'submitted' | 'received'>('submitted');
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<string | null>(null);
   const [showTreeModal, setShowTreeModal] = useState(false);
+  const [showWoPdfModal, setShowWoPdfModal] = useState(false);
   const [treeInitialId, setTreeInitialId] = useState<string | undefined>(undefined);
   const [treeInitialAction, setTreeInitialAction] = useState<'inspect' | 'treatment' | 'history' | undefined>(undefined);
 
@@ -1053,32 +1057,9 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
           {/* Unduh PDF Work Order Saya (Untuk Semua OB & PLH) */}
           <button
             type="button"
-            onClick={() => {
-              const myLogs = taskLogs.filter(
-                (l) =>
-                  l.userId === activeUser.id ||
-                  (l.userName && activeUser.name && l.userName.trim().toLowerCase() === activeUser.name.trim().toLowerCase())
-              );
-              const html = generateWorkOrderSummaryPdf(
-                myLogs,
-                masterTasks,
-                jobBarengList,
-                [activeUser],
-                {
-                  division: activeUser.division || 'OB',
-                  startDate: today,
-                  endDate: today,
-                  staffName: activeUser.name,
-                  title: 'REKAP REALISASI WORK ORDER TUGAS',
-                }
-              );
-              printHtmlAsPdf(
-                html,
-                `WorkOrder_${activeUser.name.replace(/\s+/g, '_')}_${today}`
-              );
-            }}
+            onClick={() => setShowWoPdfModal(true)}
             className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer whitespace-nowrap"
-            title="Unduh & Cetak PDF Dokumen Work Order Tugas Saya Hari Ini"
+            title="Pilih filter Harian, Mingguan, atau Bulanan untuk PDF Work Order Saya"
           >
             <Printer className="w-3.5 h-3.5 text-emerald-400" />
             <span>📄 Unduh PDF Work Order</span>
@@ -2240,6 +2221,20 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Filter Unduh PDF Work Order Saya (Harian / Mingguan / Bulanan / Semua Waktu) */}
+      <WorkOrderPdfFilterModal
+        isOpen={showWoPdfModal}
+        onClose={() => setShowWoPdfModal(false)}
+        allUsers={[activeUser]}
+        onRefreshFromStorage={onRefreshFromStorage}
+        lockedDivision={activeUser.division || 'OB'}
+        lockedUnit={activeUser.assignedArea || activeUser.unit}
+        lockedStaffUser={activeUser}
+        initialStartDate={today}
+        initialEndDate={today}
+        initialPeriodType="daily"
+      />
     </div>
   );
 };

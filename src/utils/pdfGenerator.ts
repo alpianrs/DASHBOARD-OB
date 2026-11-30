@@ -688,7 +688,7 @@ export const generateTreeHistoryReportPdf = (order: TreeWorkOrder): string => {
 };
 
 export interface TreePdfFilterOptions {
-  periodType?: 'monthly' | 'weekly' | 'all';
+  periodType?: 'daily' | 'monthly' | 'weekly' | 'all';
   startMonth?: string; // YYYY-MM
   endMonth?: string;   // YYYY-MM
   startDate?: string;  // YYYY-MM-DD
@@ -985,7 +985,9 @@ export const generateTreeAreaReportPdf = (
   });
 
   let periodText = 'Semua Periode Riwayat (All Time)';
-  if (filterOptions?.periodType === 'weekly' || (startDate && endDate)) {
+  if (filterOptions?.periodType === 'daily' && startDate) {
+    periodText = `Harian: ${formatJakartaDisplayDate(startDate)}`;
+  } else if (filterOptions?.periodType === 'weekly' || (startDate && endDate)) {
     const sDate = startDate ? formatJakartaDisplayDate(startDate) : 'Awal';
     const eDate = endDate ? formatJakartaDisplayDate(endDate) : 'Sekarang';
     const weekLabel = filterOptions?.weekLabel ? `${filterOptions.weekLabel} • ` : '';
@@ -1344,17 +1346,20 @@ export const generateJobBarengPdf = (job: JobBareng): string => {
 
 export interface WorkOrderSummaryPdfOptions {
   division?: 'Semua' | 'OB' | 'PLH';
+  periodType?: 'daily' | 'weekly' | 'monthly' | 'all';
+  periodLabel?: string;
   startDate?: string;
   endDate?: string;
   unitFilter?: string;
   statusFilter?: string;
   staffName?: string;
+  staffNames?: string[];
   title?: string;
 }
 
 /**
  * 4. Unduh / Cetak Rekapitulasi Work Order Tugas Harian Resmi untuk Seluruh OB & PLH
- * Mendukung filter divisi (OB / PLH / Semua), rentang tanggal/bulan, status, dan menampilkan bukti foto live pengerjaan
+ * Mendukung filter harian, mingguan, bulanan, semua waktu, divisi (OB / PLH / Semua), multi-petugas, status, dan menampilkan bukti foto live pengerjaan
  */
 export const generateWorkOrderSummaryPdf = (
   taskLogs: TaskLog[],
@@ -1378,6 +1383,18 @@ export const generateWorkOrderSummaryPdf = (
   const unitFilter = options?.unitFilter && options.unitFilter !== 'Semua' ? options.unitFilter : null;
   const statusFilter = options?.statusFilter && options.statusFilter !== 'Semua' ? options.statusFilter : null;
   const staffFilter = options?.staffName && options.staffName !== 'Semua' ? options.staffName : null;
+  const staffNamesList =
+    options?.staffNames && options.staffNames.length > 0
+      ? options.staffNames.map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : null;
+
+  const matchesStaffQuery = (name?: string, username?: string, id?: string): boolean => {
+    if (!staffNamesList && !staffFilter) return true;
+    const candidates = [name, username, id].map((v) => (v || '').trim().toLowerCase()).filter(Boolean);
+    if (candidates.length === 0) return false;
+    const targets = staffNamesList || [staffFilter!.trim().toLowerCase()];
+    return targets.some((t) => candidates.some((c) => c === t || c.includes(t) || t.includes(c)));
+  };
 
   // 1. Tentukan rentang tanggal (mendukung "Semua Waktu", bulan sebelumnya, rentang kustom, atau hari ini)
   const today = getJakartaDateString();
@@ -1388,12 +1405,7 @@ export const generateWorkOrderSummaryPdf = (
   const matchesScopeFilters = (l: TaskLog): boolean => {
     if (division !== 'Semua' && (l.division || 'OB') !== division) return false;
     if (unitFilter && l.unit !== unitFilter && l.unit !== 'Semua Unit') return false;
-    if (staffFilter) {
-      const sf = staffFilter.trim().toLowerCase();
-      const un = (l.userName || '').trim().toLowerCase();
-      const uid = (l.userId || '').trim().toLowerCase();
-      if (!(un === sf || uid === sf || un.includes(sf) || sf.includes(un))) return false;
-    }
+    if (!matchesStaffQuery(l.userName, undefined, l.userId)) return false;
     return true;
   };
 
@@ -1452,14 +1464,7 @@ export const generateWorkOrderSummaryPdf = (
   let targetUsers = (users || []).filter((u) => {
     if (u.role === 'admin') return false;
     if (division !== 'Semua' && u.division && u.division !== division) return false;
-    if (staffFilter) {
-      const sf = staffFilter.trim().toLowerCase();
-      const un = (u.name || '').trim().toLowerCase();
-      const us = (u.username || '').trim().toLowerCase();
-      const ui = (u.id || '').trim().toLowerCase();
-      const match = un === sf || us === sf || ui === sf || un.includes(sf) || sf.includes(un);
-      if (!match) return false;
-    }
+    if (!matchesStaffQuery(u.name, u.username, u.id)) return false;
     if (unitFilter && u.unit !== unitFilter && u.unit !== 'Semua Unit') return false;
     return true;
   });
@@ -1467,12 +1472,8 @@ export const generateWorkOrderSummaryPdf = (
   // Jika daftar targetUsers kosong (misal data ditarik dari sheet / nama di taskLog), ekstrak dari taskLogs
   if (targetUsers.length === 0) {
     let userNames = Array.from(new Set(taskLogs.map((l) => l.userName).filter(Boolean)));
-    if (staffFilter) {
-      const sf = staffFilter.trim().toLowerCase();
-      userNames = userNames.filter((name) => {
-        const nLower = name.trim().toLowerCase();
-        return nLower === sf || nLower.includes(sf) || sf.includes(nLower);
-      });
+    if (staffNamesList || staffFilter) {
+      userNames = userNames.filter((name) => matchesStaffQuery(name));
     }
     targetUsers = userNames.map((name) => {
       const log = taskLogs.find((l) => l.userName === name);
@@ -1727,6 +1728,10 @@ export const generateWorkOrderSummaryPdf = (
       displayedItems = items.filter((i) => i.status === 'Tidak Dikerjakan');
     } else if (statusFilter === 'Terlambat') {
       displayedItems = items.filter((i) => i.isLate || i.status === 'Terlambat');
+    } else if (statusFilter === 'Terlambat_SudahLapor') {
+      displayedItems = items.filter((i) => (i.isLate || i.status === 'Terlambat') && Boolean(i.lateReason?.trim()));
+    } else if (statusFilter === 'Terlambat_BelumLapor') {
+      displayedItems = items.filter((i) => (i.isLate || i.status === 'Terlambat') && !i.lateReason?.trim());
     } else if (statusFilter === 'Selesai') {
       displayedItems = items.filter((i) => i.status === 'Selesai' && !i.isLate);
     } else {
@@ -1752,10 +1757,18 @@ export const generateWorkOrderSummaryPdf = (
   const withPhotos = items.filter((i) => Boolean(i.photoUrl)).length;
   const uniqueStaff = Array.from(new Set(items.map((i) => i.userName).filter(Boolean)));
 
-  const periodText = isAllTime
+  const periodText = options?.periodLabel
+    ? options.periodLabel
+    : isAllTime
     ? datesInRange.length > 1
       ? `Semua Waktu (${formatJakartaDisplayDate(datesInRange[0])} s/d ${formatJakartaDisplayDate(datesInRange[datesInRange.length - 1])})`
       : 'Semua Waktu (Keseluruhan Riwayat Tersimpan)'
+    : options?.periodType === 'daily' || (startDate && endDate && startDate === endDate)
+    ? `Harian: ${formatJakartaDisplayDate(startDate || startD)}`
+    : options?.periodType === 'weekly'
+    ? `Mingguan: ${formatJakartaDisplayDate(startDate || startD)} s/d ${formatJakartaDisplayDate(endDate || today)}`
+    : options?.periodType === 'monthly'
+    ? `Bulanan: ${formatJakartaDisplayDate(startDate || startD)} s/d ${formatJakartaDisplayDate(endDate || today)}`
     : `${startDate ? formatJakartaDisplayDate(startDate) : formatJakartaDisplayDate(startD)} s/d ${endDate ? formatJakartaDisplayDate(endDate) : formatJakartaDisplayDate(today)}`;
 
   const docHeading = options?.title || 'REKAP REALISASI WORK ORDER TUGAS';

@@ -48,7 +48,7 @@ import { JobBarengCard } from './JobBarengCard';
 import { MasjidRollingCard } from './MasjidRollingCard';
 import { TreeWorkOrderView } from './TreeWorkOrderView';
 import { InitiativeDiagramSection } from './InitiativeDiagramSection';
-import { generateWorkOrderSummaryPdf, printHtmlAsPdf } from '../utils/pdfGenerator';
+import { WorkOrderPdfFilterModal } from './WorkOrderPdfFilterModal';
 import { getJakartaDateString, isSameDay, normalizeDateString, isJobBarengExpired } from '../utils/dateHelper';
 import { formatGoogleDriveImageUrl, getGoogleDriveViewLink, getGoogleDriveThumbnailFallback } from '../utils/driveHelper';
 import {
@@ -76,6 +76,7 @@ interface KordinatorViewProps {
   onOpenPeerInspectionModal: () => void;
   onSubmitWeeklyScore: (score: WeeklyScore) => void;
   onVerifyTaskLog: (logId: string, score: number, notes: string) => void;
+  onRefreshFromStorage?: () => void;
 }
 
 export const KordinatorView: React.FC<KordinatorViewProps> = ({
@@ -95,6 +96,7 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
   onOpenPeerInspectionModal,
   onSubmitWeeklyScore,
   onVerifyTaskLog,
+  onRefreshFromStorage,
 }) => {
   const [activeKordTab, setActiveKordTab] = useState<
     'my_tasks' | 'job_bareng' | 'inspect_all' | 'weekly_rating' | 'monitoring' | 'plh_pohon' | 'inisiatif'
@@ -184,6 +186,8 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
 
   // Selected Photo Preview
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [showWoPdfModal, setShowWoPdfModal] = useState<boolean>(false);
+  const [woPdfInitialUnit, setWoPdfInitialUnit] = useState<string>('Semua');
 
   // Filter staff by unit/area within this coordinator's division
   const filteredStaff =
@@ -420,29 +424,15 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              const html = generateWorkOrderSummaryPdf(
-                taskLogs,
-                masterTasks,
-                jobBarengList,
-                allUsers,
-                {
-                  division: kordDivision,
-                  startDate: today,
-                  endDate: today,
-                  title: 'REKAP REALISASI WORK ORDER TUGAS',
-                }
-              );
-              printHtmlAsPdf(
-                html,
-                `WorkOrder_${kordDivision}_${today}`
-              );
+              setWoPdfInitialUnit('Semua');
+              setShowWoPdfModal(true);
             }}
             className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs ${
               kordDivision === 'PLH'
                 ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
                 : 'bg-sky-700 hover:bg-sky-800 text-white'
             }`}
-            title={`Unduh Dokumen PDF Work Order Resmi Hari Ini untuk Seluruh Anggota Divisi ${kordDivision}`}
+            title={`Pilih filter Harian, Mingguan, atau Bulanan untuk PDF Work Order Divisi ${kordDivision}`}
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Unduh PDF Work Order ({kordDivision})</span>
@@ -612,34 +602,15 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const targetLogs =
+                  const unitVal =
                     selectedUnitFilter === 'Semua Unit' || selectedUnitFilter === 'Semua Area'
-                      ? filteredLogs
-                      : filteredLogs.filter(
-                          (l) => l.unit === selectedUnitFilter || l.area === selectedUnitFilter
-                        );
-                  const html = generateWorkOrderSummaryPdf(
-                    targetLogs,
-                    masterTasks,
-                    jobBarengList,
-                    allUsers,
-                    {
-                      division: kordDivision,
-                      startDate: today,
-                      endDate: today,
-                      unitFilter:
-                        selectedUnitFilter === 'Semua Unit' || selectedUnitFilter === 'Semua Area'
-                          ? 'Semua'
-                          : selectedUnitFilter,
-                    }
-                  );
-                  printHtmlAsPdf(
-                    html,
-                    `WorkOrder_${kordDivision}_${selectedUnitFilter.replace(/\s+/g, '_')}_${today}`
-                  );
+                      ? 'Semua'
+                      : selectedUnitFilter;
+                  setWoPdfInitialUnit(unitVal);
+                  setShowWoPdfModal(true);
                 }}
                 className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold transition-all cursor-pointer whitespace-nowrap text-[11px] flex items-center gap-1 shadow-2xs shrink-0"
-                title={`Unduh Dokumen PDF Work Order (${selectedUnitFilter})`}
+                title={`Pilih filter Harian, Mingguan, atau Bulanan untuk PDF Work Order (${selectedUnitFilter})`}
               >
                 <Printer className="w-3.5 h-3.5 text-emerald-400" />
                 <span>📄 Cetak PDF ({selectedUnitFilter})</span>
@@ -1850,6 +1821,19 @@ export const KordinatorView: React.FC<KordinatorViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Filter Unduh PDF Work Order (Harian / Mingguan / Bulanan / Semua Waktu) */}
+      <WorkOrderPdfFilterModal
+        isOpen={showWoPdfModal}
+        onClose={() => setShowWoPdfModal(false)}
+        allUsers={allUsers}
+        onRefreshFromStorage={onRefreshFromStorage}
+        lockedDivision={kordDivision}
+        initialUnit={woPdfInitialUnit}
+        initialStartDate={today}
+        initialEndDate={today}
+        initialPeriodType="daily"
+      />
     </div>
   );
 };
