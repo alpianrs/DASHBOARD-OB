@@ -219,8 +219,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
     const c = (cat || '').trim().toLowerCase();
     const id = (taskObj?.id || '').toLowerCase();
     if (c.includes('job') || c.includes('bareng') || id.includes('jb-') || id.includes('-jb')) return 'Job Bareng';
-    if (c.includes('minggu') || id.includes('wk-') || id.includes('-wk')) return 'Mingguan';
-    if (c.includes('bulan') || id.includes('mo-') || id.includes('-mo')) return 'Bulanan';
+    if (c.includes('minggu') || c.includes('pekan') || c.includes('weekly') || id.includes('wk-') || id.includes('-wk')) return 'Mingguan';
+    if (c.includes('bulan') || c.includes('monthly') || id.includes('mo-') || id.includes('-mo')) return 'Bulanan';
     return 'Harian'; // Default fallback so no task gets lost
   };
 

@@ -160,6 +160,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
   const [division, setDivision] = useState<'Semua' | 'OB' | 'PLH'>(lockedDivision || initialDivision);
   const [unitFilter, setUnitFilter] = useState<string>(lockedUnit || initialUnit || 'Semua');
   const [statusFilter, setStatusFilter] = useState<string>(initialStatus || 'Semua');
+  const [categoryFilter, setCategoryFilter] = useState<'Semua' | 'Harian' | 'Mingguan' | 'Bulanan'>('Semua');
   const [selectedStaffNames, setSelectedStaffNames] = useState<string[]>(() => {
     if (lockedStaffUser) return [lockedStaffUser.name];
     if (initialStaffName && initialStaffName !== 'Semua') return [initialStaffName];
@@ -193,6 +194,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
     setDivision(lockedDivision || initialDivision);
     setUnitFilter(lockedUnit || initialUnit || 'Semua');
     setStatusFilter(initialStatus || 'Semua');
+    setCategoryFilter('Semua');
     if (lockedStaffUser) {
       setSelectedStaffNames([lockedStaffUser.name]);
     } else if (initialStaffName && initialStaffName !== 'Semua') {
@@ -418,6 +420,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         endDate: effectiveEnd,
         unitFilter: lockedUnit || unitFilter,
         statusFilter,
+        categoryFilter,
         staffName: staffNameArg,
         staffNames: staffNamesArg,
         taskLogs: targetLogs,
@@ -456,6 +459,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         endDate: effectiveEnd,
         unitFilter: lockedUnit || unitFilter,
         statusFilter,
+        categoryFilter,
         staffName: staffNameArg,
         staffNames: staffNamesArg,
         title,
@@ -958,6 +962,26 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                 </div>
               )}
             </div>
+
+            {(!enableSectionSelection || selectedSections.includes('work_order')) && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Kategori Jadwal Work Order:
+                </label>
+                <select
+                  value={categoryFilter}
+                  onChange={(e) =>
+                    setCategoryFilter(e.target.value as 'Semua' | 'Harian' | 'Mingguan' | 'Bulanan')
+                  }
+                  className="w-full sm:w-1/2 px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800"
+                >
+                  <option value="Semua">Semua Kategori (Harian, Mingguan & Bulanan)</option>
+                  <option value="Harian">Harian Saja (Senin–Jumat)</option>
+                  <option value="Mingguan">Mingguan Saja (1x / Minggu s/d Minggu)</option>
+                  <option value="Bulanan">Bulanan Saja (1x / Bulan s/d Akhir Bulan)</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Pilih Petugas (Multi-select jika Admin/Kordinator) */}
@@ -1055,6 +1079,12 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                 {effectiveDivision} • {lockedUnit || unitFilter}
               </strong>
             </div>
+            {categoryFilter !== 'Semua' && (
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Kategori Jadwal:</span>
+                <strong className="text-indigo-700">{categoryFilter}</strong>
+              </div>
+            )}
             <div className="flex items-center justify-between text-slate-600">
               <span>Petugas:</span>
               <strong className="text-emerald-700 truncate max-w-[260px]">

@@ -1376,6 +1376,7 @@ export interface WorkOrderSummaryPdfOptions {
   endDate?: string;
   unitFilter?: string;
   statusFilter?: string;
+  categoryFilter?: 'Semua' | 'Harian' | 'Mingguan' | 'Bulanan';
   staffName?: string;
   staffNames?: string[];
   title?: string;
@@ -1437,6 +1438,7 @@ function buildWorkOrderReportData(
   const endDate = options?.endDate;
   const unitFilter = options?.unitFilter && options.unitFilter !== 'Semua' ? options.unitFilter : null;
   const statusFilter = options?.statusFilter && options.statusFilter !== 'Semua' ? options.statusFilter : null;
+  const categoryFilter = options?.categoryFilter && options.categoryFilter !== 'Semua' ? options.categoryFilter : null;
   const staffFilter = options?.staffName && options.staffName !== 'Semua' ? options.staffName : null;
   const staffNamesList =
     options?.staffNames && options.staffNames.length > 0
@@ -1575,17 +1577,31 @@ function buildWorkOrderReportData(
     );
   };
 
-  const getMasterCategoryBucket = (mTask: MasterTask): 'daily' | 'weekly' | 'monthly' => {
-    const catLower = (mTask.category || '').trim().toLowerCase();
-    const idLower = (mTask.id || '').trim().toLowerCase();
-    if (catLower.includes('minggu') || idLower.includes('wk-') || idLower.includes('-wk')) {
+  const getCategoryBucketFromFields = (category?: string, taskId?: string): 'daily' | 'weekly' | 'monthly' => {
+    const catLower = (category || '').trim().toLowerCase();
+    const idLower = (taskId || '').trim().toLowerCase();
+    if (
+      catLower.includes('minggu') ||
+      catLower.includes('pekan') ||
+      catLower.includes('weekly') ||
+      idLower.includes('wk-') ||
+      idLower.includes('-wk')
+    ) {
       return 'weekly';
     }
-    if (catLower.includes('bulan') || idLower.includes('mo-') || idLower.includes('-mo')) {
+    if (
+      catLower.includes('bulan') ||
+      catLower.includes('monthly') ||
+      idLower.includes('mo-') ||
+      idLower.includes('-mo')
+    ) {
       return 'monthly';
     }
     return 'daily';
   };
+
+  const getMasterCategoryBucket = (mTask: MasterTask): 'daily' | 'weekly' | 'monthly' =>
+    getCategoryBucketFromFields(mTask.category, mTask.id);
 
   // Precompute weeks (Senin..Minggu) overlapping [startD, endD]
   const weekMondaySet = new Set<string>();
@@ -1706,7 +1722,7 @@ function buildWorkOrderReportData(
       });
     });
 
-    // 2. Evaluasi Tugas Mingguan per siklus Senin s/d Minggu (terakhir hari Minggu)
+    // 2. Evaluasi Tugas Mingguan per siklus Senin s/d Minggu (hanya 1x per minggu, batas akhir hari Minggu)
     weekMondaysInRange.forEach((weekMon) => {
       const weekSun = getSundayOfWeek(weekMon);
       weeklyMasterTasks.forEach((mTask) => {
@@ -1719,10 +1735,16 @@ function buildWorkOrderReportData(
         });
 
         if (matchLog) {
-          processedLogIds.add(matchLog.id);
           const logDate = getLogDate(matchLog) || weekSun;
           const rawStatus = (matchLog.status || '').trim();
           const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+          if (options?.periodType === 'daily' && !isDone) {
+            return;
+          }
+          processedLogIds.add(matchLog.id);
+          if (!isAllTime && (logDate < startD || logDate > endD)) {
+            return;
+          }
           const finalStatus = isDone
             ? (matchLog.isLate ? 'Selesai (Terlambat)' : rawStatus)
             : 'Tidak Dikerjakan';
@@ -1735,7 +1757,7 @@ function buildWorkOrderReportData(
             unit: matchLog.unit || user.unit || mTask.unit,
             area: matchLog.area || mTask.area,
             taskTitle: matchLog.taskTitle || mTask.title,
-            category: matchLog.category || mTask.category || 'Mingguan',
+            category: 'Mingguan',
             userName: user.name,
             userRole: user.role,
             status: finalStatus,
@@ -1747,7 +1769,12 @@ function buildWorkOrderReportData(
             kordinatorNotes: matchLog.kordinatorNotes,
             isDone,
           });
-        } else if (options?.periodType !== 'daily' && weekSun <= endD && today >= weekSun) {
+        } else if (
+          options?.periodType !== 'daily' &&
+          weekSun >= startD &&
+          weekSun <= endD &&
+          today >= weekSun
+        ) {
           items.push({
             id: `notdone-wk-${user.id}-${mTask.id}-${weekSun}`,
             date: weekSun,
@@ -1757,7 +1784,7 @@ function buildWorkOrderReportData(
             unit: user.unit || mTask.unit,
             area: mTask.area,
             taskTitle: mTask.title,
-            category: mTask.category || 'Mingguan',
+            category: 'Mingguan',
             userName: user.name,
             userRole: user.role,
             status: 'Tidak Dikerjakan',
@@ -1771,7 +1798,7 @@ function buildWorkOrderReportData(
       });
     });
 
-    // 3. Evaluasi Tugas Bulanan per siklus Tanggal 1 s/d Akhir Bulan sebelum ganti bulan
+    // 3. Evaluasi Tugas Bulanan per siklus Tanggal 1 s/d Akhir Bulan sebelum ganti bulan (hanya 1x per bulan)
     monthsInRange.forEach((ym) => {
       const { startDate: mStart, endDate: mEnd } = getMonthStartAndEnd(ym);
       monthlyMasterTasks.forEach((mTask) => {
@@ -1784,10 +1811,16 @@ function buildWorkOrderReportData(
         });
 
         if (matchLog) {
-          processedLogIds.add(matchLog.id);
           const logDate = getLogDate(matchLog) || mEnd;
           const rawStatus = (matchLog.status || '').trim();
           const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+          if (options?.periodType === 'daily' && !isDone) {
+            return;
+          }
+          processedLogIds.add(matchLog.id);
+          if (!isAllTime && (logDate < startD || logDate > endD)) {
+            return;
+          }
           const finalStatus = isDone
             ? (matchLog.isLate ? 'Selesai (Terlambat)' : rawStatus)
             : 'Tidak Dikerjakan';
@@ -1800,7 +1833,7 @@ function buildWorkOrderReportData(
             unit: matchLog.unit || user.unit || mTask.unit,
             area: matchLog.area || mTask.area,
             taskTitle: matchLog.taskTitle || mTask.title,
-            category: matchLog.category || mTask.category || 'Bulanan',
+            category: 'Bulanan',
             userName: user.name,
             userRole: user.role,
             status: finalStatus,
@@ -1812,7 +1845,12 @@ function buildWorkOrderReportData(
             kordinatorNotes: matchLog.kordinatorNotes,
             isDone,
           });
-        } else if (options?.periodType !== 'daily' && mEnd <= endD && today >= mEnd) {
+        } else if (
+          options?.periodType !== 'daily' &&
+          mEnd >= startD &&
+          mEnd <= endD &&
+          today >= mEnd
+        ) {
           items.push({
             id: `notdone-mo-${user.id}-${mTask.id}-${mEnd}`,
             date: mEnd,
@@ -1822,7 +1860,7 @@ function buildWorkOrderReportData(
             unit: user.unit || mTask.unit,
             area: mTask.area,
             taskTitle: mTask.title,
-            category: mTask.category || 'Bulanan',
+            category: 'Bulanan',
             userName: user.name,
             userRole: user.role,
             status: 'Tidak Dikerjakan',
@@ -1838,27 +1876,22 @@ function buildWorkOrderReportData(
 
     // 4. Log tambahan / insidental lainnya dalam rentang tanggal
     datesInRange.forEach((d) => {
-
       const extraLogs = taskLogs.filter((l) => {
         if (processedLogIds.has(l.id)) return false;
-        const isUserMatch =
-          l.userId === user.id ||
-          (l.userName && user.name && (
-            l.userName.trim().toLowerCase() === user.name.trim().toLowerCase() ||
-            l.userName.toLowerCase().includes(user.name.toLowerCase()) ||
-            user.name.toLowerCase().includes(l.userName.toLowerCase())
-          )) ||
-          (l.userName && user.username && (
-            l.userName.trim().toLowerCase() === user.username.trim().toLowerCase()
-          ));
         const logDate = getLogDate(l);
-        return isUserMatch && logDate === d;
+        if (logDate !== d) return false;
+        return isUserLogMatch(l, user);
       });
 
       extraLogs.forEach((l) => {
         processedLogIds.add(l.id);
         const rawStatus = (l.status || '').trim();
         const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+        const bucket = getCategoryBucketFromFields(l.category, l.taskId);
+        // Jangan tampilkan log kosong "Tidak Dikerjakan" milik tugas Mingguan/Bulanan pada hari biasa
+        if (!isDone && (bucket === 'weekly' || bucket === 'monthly')) {
+          return;
+        }
         const finalStatus = isDone
           ? (l.isLate ? 'Selesai (Terlambat)' : rawStatus)
           : 'Tidak Dikerjakan';
@@ -1871,7 +1904,7 @@ function buildWorkOrderReportData(
           unit: l.unit || user.unit,
           area: l.area,
           taskTitle: l.taskTitle,
-          category: l.category || 'Insidental',
+          category: bucket === 'weekly' ? 'Mingguan' : bucket === 'monthly' ? 'Bulanan' : (l.category || 'Insidental'),
           userName: user.name,
           userRole: user.role,
           status: finalStatus,
@@ -1895,6 +1928,10 @@ function buildWorkOrderReportData(
     processedLogIds.add(l.id);
     const rawStatus = (l.status || '').trim();
     const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+    const bucket = getCategoryBucketFromFields(l.category, l.taskId);
+    if (!isDone && (bucket === 'weekly' || bucket === 'monthly')) {
+      return;
+    }
     const finalStatus = isDone
       ? (l.isLate ? 'Selesai (Terlambat)' : rawStatus)
       : 'Tidak Dikerjakan';
@@ -1907,7 +1944,7 @@ function buildWorkOrderReportData(
       unit: l.unit,
       area: l.area,
       taskTitle: l.taskTitle,
-      category: l.category,
+      category: bucket === 'weekly' ? 'Mingguan' : bucket === 'monthly' ? 'Bulanan' : l.category,
       userName: l.userName,
       userRole: l.userRole,
       status: finalStatus,
@@ -1926,6 +1963,12 @@ function buildWorkOrderReportData(
       if (!matchesScopeFilters(l)) return;
       const logDate = getLogDate(l) || today;
       if (logDate < startD || logDate > endD) return;
+      const rawStatus = (l.status || '').trim();
+      const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+      const bucket = getCategoryBucketFromFields(l.category, l.taskId);
+      if (!isDone && (bucket === 'weekly' || bucket === 'monthly')) {
+        return;
+      }
       items.push({
         id: l.id,
         date: logDate,
@@ -1935,7 +1978,7 @@ function buildWorkOrderReportData(
         unit: l.unit,
         area: l.area,
         taskTitle: l.taskTitle,
-        category: l.category,
+        category: bucket === 'weekly' ? 'Mingguan' : bucket === 'monthly' ? 'Bulanan' : l.category,
         userName: l.userName,
         userRole: l.userRole,
         status: l.status,
@@ -1945,25 +1988,34 @@ function buildWorkOrderReportData(
         notes: l.notes,
         kordinatorScore: l.kordinatorScore,
         kordinatorNotes: l.kordinatorNotes,
-        isDone: l.status === 'Selesai' || l.status === 'Dinas Luar',
+        isDone,
       });
     });
   }
 
-  let displayedItems = items;
+  const scopedItems = categoryFilter
+    ? items.filter((item) => {
+        const bucket = getCategoryBucketFromFields(item.category, item.id);
+        if (categoryFilter === 'Mingguan') return bucket === 'weekly';
+        if (categoryFilter === 'Bulanan') return bucket === 'monthly';
+        return bucket === 'daily';
+      })
+    : items;
+
+  let displayedItems = scopedItems;
   if (statusFilter) {
     if (statusFilter === 'Tidak Dikerjakan') {
-      displayedItems = items.filter((i) => i.status === 'Tidak Dikerjakan');
+      displayedItems = scopedItems.filter((i) => i.status === 'Tidak Dikerjakan');
     } else if (statusFilter === 'Terlambat') {
-      displayedItems = items.filter((i) => i.isLate || i.status === 'Terlambat');
+      displayedItems = scopedItems.filter((i) => i.isLate || i.status === 'Terlambat');
     } else if (statusFilter === 'Terlambat_SudahLapor') {
-      displayedItems = items.filter((i) => (i.isLate || i.status === 'Terlambat') && Boolean(i.lateReason?.trim()));
+      displayedItems = scopedItems.filter((i) => (i.isLate || i.status === 'Terlambat') && Boolean(i.lateReason?.trim()));
     } else if (statusFilter === 'Terlambat_BelumLapor') {
-      displayedItems = items.filter((i) => (i.isLate || i.status === 'Terlambat') && !i.lateReason?.trim());
+      displayedItems = scopedItems.filter((i) => (i.isLate || i.status === 'Terlambat') && !i.lateReason?.trim());
     } else if (statusFilter === 'Selesai') {
-      displayedItems = items.filter((i) => i.status === 'Selesai' && !i.isLate);
+      displayedItems = scopedItems.filter((i) => i.status === 'Selesai' && !i.isLate);
     } else {
-      displayedItems = items.filter((i) => i.status === statusFilter);
+      displayedItems = scopedItems.filter((i) => i.status === statusFilter);
     }
   }
 
@@ -1976,14 +2028,14 @@ function buildWorkOrderReportData(
     return a.userName.localeCompare(b.userName);
   });
 
-  const totalAssigned = items.length;
-  const finishedTasks = items.filter((i) => i.isDone).length;
-  const notDoneTasks = items.filter((i) => !i.isDone).length;
-  const lateTasks = items.filter((i) => i.isLate).length;
+  const totalAssigned = scopedItems.length;
+  const finishedTasks = scopedItems.filter((i) => i.isDone).length;
+  const notDoneTasks = scopedItems.filter((i) => !i.isDone).length;
+  const lateTasks = scopedItems.filter((i) => i.isLate).length;
   const percentDone = totalAssigned > 0 ? Math.round((finishedTasks / totalAssigned) * 100) : 0;
   const percentNotDone = totalAssigned > 0 ? 100 - percentDone : 0;
-  const withPhotos = items.filter((i) => Boolean(i.photoUrl)).length;
-  const uniqueStaff = Array.from(new Set(items.map((i) => i.userName).filter(Boolean)));
+  const withPhotos = scopedItems.filter((i) => Boolean(i.photoUrl)).length;
+  const uniqueStaff = Array.from(new Set(scopedItems.map((i) => i.userName).filter(Boolean)));
 
   const periodText = options?.periodLabel
     ? options.periodLabel
@@ -2000,7 +2052,7 @@ function buildWorkOrderReportData(
     : `${startDate ? formatJakartaDisplayDate(startDate) : formatJakartaDisplayDate(startD)} s/d ${endDate ? formatJakartaDisplayDate(endDate) : formatJakartaDisplayDate(today)}`;
 
   return {
-    items,
+    items: scopedItems,
     displayedItems,
     totalAssigned,
     finishedTasks,
@@ -2046,12 +2098,25 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
               item.timestamp
                 ? `<div style="font-size: 8.5px; color: #64748b; font-family: monospace; margin-top: 2px;">
                      ${new Date(item.timestamp).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB
-                   </div>`
-                : `<div style="font-size: 8px; color: #dc2626; font-weight: 800; margin-top: 2px;">${
-                    (item.category || '').toLowerCase().includes('minggu')
-                      ? 'BATAS MINGGUAN (S/D MINGGU)'
-                      : (item.category || '').toLowerCase().includes('bulan')
-                      ? 'BATAS BULANAN (AKHIR BULAN)'
+                   </div>
+                   ${
+                     (item.category || '').toLowerCase().includes('minggu') || (item.category || '').toLowerCase().includes('weekly') || (item.category || '').toLowerCase().includes('pekan')
+                       ? `<div style="font-size: 7.5px; color: #1d4ed8; font-weight: 800; margin-top: 2px;">MINGGUAN (1x/Minggu)</div>`
+                       : (item.category || '').toLowerCase().includes('bulan') || (item.category || '').toLowerCase().includes('monthly')
+                       ? `<div style="font-size: 7.5px; color: #7c3aed; font-weight: 800; margin-top: 2px;">BULANAN (1x/Bulan)</div>`
+                       : ''
+                   }`
+                : `<div style="font-size: 8px; color: ${
+                    (item.category || '').toLowerCase().includes('minggu') || (item.category || '').toLowerCase().includes('weekly') || (item.category || '').toLowerCase().includes('pekan')
+                      ? '#1d4ed8'
+                      : (item.category || '').toLowerCase().includes('bulan') || (item.category || '').toLowerCase().includes('monthly')
+                      ? '#7c3aed'
+                      : '#dc2626'
+                  }; font-weight: 800; margin-top: 2px;">${
+                    (item.category || '').toLowerCase().includes('minggu') || (item.category || '').toLowerCase().includes('weekly') || (item.category || '').toLowerCase().includes('pekan')
+                      ? 'BATAS MINGGUAN (1x/MINGGU • S/D MINGGU)'
+                      : (item.category || '').toLowerCase().includes('bulan') || (item.category || '').toLowerCase().includes('monthly')
+                      ? 'BATAS BULANAN (1x/BULAN • AKHIR BULAN)'
                       : 'JADWAL HARIAN'
                   }</div>`
             }

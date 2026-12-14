@@ -718,9 +718,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
   }, [taskLogs, masterTasks, targetStaffUsers, dateFilterMode, startDate, endDate, todayStr, workdaySpan, selectedDivisionFilter, selectedUnitFilter, selectedUserFilter]);
 
-  // Calculate daily master tasks for filtered scope
+  // Calculate daily master tasks for filtered scope (strictly exclude Mingguan, Bulanan, & Job Bareng)
   const activeDailyMasterTasks = useMemo(
-    () => masterTasks.filter((m) => m.category === 'Harian' && isMasterTaskActive(m)),
+    () =>
+      masterTasks.filter((m) => {
+        const cat = (m.category || '').trim().toLowerCase();
+        const id = (m.id || '').trim().toLowerCase();
+        const isWeeklyOrMonthly =
+          cat.includes('minggu') ||
+          cat.includes('pekan') ||
+          cat.includes('weekly') ||
+          cat.includes('bulan') ||
+          cat.includes('monthly') ||
+          id.includes('wk-') ||
+          id.includes('-wk') ||
+          id.includes('mo-') ||
+          id.includes('-mo');
+        const isJob = cat.includes('job') || cat.includes('bareng');
+        return !isWeeklyOrMonthly && !isJob && isMasterTaskActive(m);
+      }),
     [masterTasks]
   );
 
@@ -2364,7 +2380,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             <button
               type="button"
-              onClick={() => setShowWoPdfModal(true)}
+              onClick={() => openAdminPdfModal(undefined, undefined)}
               className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs whitespace-nowrap text-xs"
               title="Pilih filter Harian, Mingguan, atau Bulanan sebelum mengunduh PDF Work Order"
             >

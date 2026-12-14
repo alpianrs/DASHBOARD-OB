@@ -2632,12 +2632,24 @@ export const GoogleSheetsService = {
                 }
 
                 // Normalize category
+                const lowerCat = rawCategory.toLowerCase();
                 let category: 'Harian' | 'Mingguan' | 'Bulanan' | 'Job Bareng' = 'Harian';
                 if (isJobBareng) {
                   category = 'Job Bareng';
-                } else if (rawCategory.toLowerCase().includes('mingguan') || lowerId.includes('wk-') || lowerId.includes('-wk')) {
+                } else if (
+                  lowerCat.includes('minggu') ||
+                  lowerCat.includes('pekan') ||
+                  lowerCat.includes('weekly') ||
+                  lowerId.includes('wk-') ||
+                  lowerId.includes('-wk')
+                ) {
                   category = 'Mingguan';
-                } else if (rawCategory.toLowerCase().includes('bulanan') || lowerId.includes('mo-') || lowerId.includes('-mo')) {
+                } else if (
+                  lowerCat.includes('bulan') ||
+                  lowerCat.includes('monthly') ||
+                  lowerId.includes('mo-') ||
+                  lowerId.includes('-mo')
+                ) {
                   category = 'Bulanan';
                 }
 
