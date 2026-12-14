@@ -51,7 +51,7 @@ import { sanitizePlhStaffName } from '../utils/pdfGenerator';
 import { isAreaOnMasjidDutyThisWeek, getMasjidRollingSchedule } from '../utils/masjidRolling';
 import { formatGoogleDriveImageUrl, getGoogleDriveViewLink } from '../utils/driveHelper';
 import { parseInstructionSteps } from '../utils/instructionHelper';
-import { getJakartaDateString, getJakartaHour, isMasterTaskActive, isJobBarengExpired, isSameDay, normalizeDateString, formatJakartaDisplayDate } from '../utils/dateHelper';
+import { getJakartaDateString, getJakartaHour, isJakartaWeekend, isMasterTaskActive, isJobBarengExpired, isSameDay, normalizeDateString, formatJakartaDisplayDate } from '../utils/dateHelper';
 
 interface UserTaskViewProps {
   activeUser: User;
@@ -98,7 +98,9 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
   const today = getJakartaDateString();
   const currentHour = getJakartaHour();
   const isPastPreReadiness = currentHour >= 9;
+  const isWeekendToday = isJakartaWeekend(today);
   const dayOffStatus = StorageService.isDayOffToday(today);
+  const isDailyDisabledToday = dayOffStatus.isOff;
 
   // Akses eksklusif modul Pohon & Masjid: Hanya untuk divisi PLH (staff & kordinator) atau Admin FM
   const isPLH = (activeUser.division === 'PLH') || (activeUser.role === 'admin');
@@ -469,11 +471,16 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
     return false;
   };
 
-  // Stats calculation (Strictly matched by Task ID or Title/Timing)
-  const totalDailyTasksCount = preReadinessTasks.length + clockOutTasks.length + anytimeDailyTasks.length + jobBarengTasks.length;
-  
+  // Stats calculation (Strictly matched by Task ID or Title/Timing; daily tasks excluded when disabled on weekend/holiday)
+  const totalDailyTasksCount = isDailyDisabledToday
+    ? jobBarengTasks.length
+    : preReadinessTasks.length + clockOutTasks.length + anytimeDailyTasks.length + jobBarengTasks.length;
+
   const completedTodayCount = useMemo(() => {
-    return userMasterTasks.filter((task) => {
+    const activeScopeTasks = isDailyDisabledToday
+      ? userMasterTasks.filter((t) => normalizeCategory(t.category, t) !== 'Harian')
+      : userMasterTasks;
+    return activeScopeTasks.filter((task) => {
       return userTodayLogs.some(
         (l) =>
           doesLogMatchTask(l, task) &&
@@ -483,14 +490,15 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
             Boolean(l.lateReason && l.lateReason.trim().length > 0))
       );
     }).length;
-  }, [userMasterTasks, userTodayLogs]);
+  }, [userMasterTasks, userTodayLogs, isDailyDisabledToday]);
 
   const lateTodayCount = useMemo(() => {
+    if (isDailyDisabledToday) return 0;
     return userMasterTasks.filter((task) => {
       const l = userTodayLogs.find((log) => doesLogMatchTask(log, task));
       return Boolean(l?.isLate || l?.status === 'Terlambat' || (l?.lateReason && l.lateReason.trim().length > 0));
     }).length;
-  }, [userMasterTasks, userTodayLogs]);
+  }, [userMasterTasks, userTodayLogs, isDailyDisabledToday]);
 
   const completionPercentage =
     totalDailyTasksCount > 0
@@ -544,12 +552,14 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
       Boolean(existingLog?.photoUrl && existingLog.photoUrl.trim().length > 0) ||
       Boolean(existingLog?.lateReason && existingLog.lateReason.trim().length > 0);
 
+    const taskCategory = normalizeCategory(task.category, task);
+    const isTaskDisabledToday = isDailyDisabledToday && taskCategory === 'Harian';
     const isPreReadinessTask = normalizeTiming(task.timingType, task) === 'pre_readiness';
     const isLate =
       existingLog?.isLate ||
       existingLog?.status === 'Terlambat' ||
       Boolean(existingLog?.lateReason && existingLog.lateReason.trim().length > 0) ||
-      (isPreReadinessTask && isPastPreReadiness);
+      (!isTaskDisabledToday && isPreReadinessTask && isPastPreReadiness);
 
     return (
       <div
@@ -625,7 +635,7 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                   )
                 )}
 
-                {!isCompleted && isPreReadinessTask && isPastPreReadiness && (
+                {!isCompleted && !isTaskDisabledToday && isPreReadinessTask && isPastPreReadiness && (
                   <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px] inline-flex items-center gap-1 shadow-2xs animate-pulse">
                     <Clock className="w-3 h-3 text-amber-700" /> Lewat Batas 09:00 (Wajib Alasan Telat)
                   </span>
@@ -778,6 +788,14 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                 <Plane className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                 <span>Dinas Luar (Off)</span>
               </div>
+            ) : isTaskDisabledToday ? (
+              <div
+                className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 text-slate-500 border border-slate-200 flex items-center gap-1.5 select-none"
+                title="Tugas Harian dinonaktifkan pada hari Sabtu, Minggu, atau Hari Libur. Tugas Mingguan & Bulanan tetap dapat diisi."
+              >
+                <Coffee className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>{isWeekendToday ? 'Nonaktif (Sabtu/Minggu)' : 'Nonaktif (Hari Libur)'}</span>
+              </div>
             ) : (
               <button
                 onClick={() => onStartTask(task, isPreReadinessTask && isPastPreReadiness)}
@@ -838,18 +856,37 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
       ))}
 
       {/* Holiday / Day Off Notice Banner */}
-      {dayOffStatus.isOff && (
+      {isDailyDisabledToday && (
         <div className="bg-amber-500/10 border border-amber-300 rounded-2xl p-4 flex items-start gap-3 shadow-xs">
           <div className="p-2 bg-amber-100 rounded-xl text-amber-800 shrink-0 mt-0.5">
             <Coffee className="w-5 h-5" />
           </div>
-          <div>
-            <h4 className="text-xs sm:text-sm font-bold text-amber-900 leading-tight">
-              Hari Ini Libur / Off: {dayOffStatus.reason}
-            </h4>
-            <p className="text-xs text-amber-800/90 mt-1 leading-relaxed">
-              Jadwal harian aktif normal <strong>Senin - Jumat</strong>. Hari ini tugas rutin harian dinonaktifkan oleh sistem/Admin, namun tugas Job Bareng atau dinas khusus tetap dapat diakses bila diperlukan.
-            </p>
+          <div className="flex-1 space-y-2">
+            <div>
+              <h4 className="text-xs sm:text-sm font-bold text-amber-900 leading-tight">
+                {dayOffStatus.reason || 'Sabtu & Minggu — Tugas Harian Dinonaktifkan'}
+              </h4>
+              <p className="text-xs text-amber-800/90 mt-1 leading-relaxed">
+                Jadwal tugas <strong>Harian</strong> aktif normal <strong>Senin – Jumat</strong> dan saat ini dinonaktifkan otomatis.
+                Anda tetap dapat mengisi tugas <strong>Mingguan</strong>, <strong>Bulanan</strong>, <strong>Job Bareng</strong>, maupun <strong>Inspeksi Silang</strong>.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setActiveTab('mingguan')}
+                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-bold text-[11px] transition cursor-pointer"
+              >
+                Buka Tugas Mingguan ({weeklyTasks.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('bulanan')}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 font-bold text-[11px] transition cursor-pointer"
+              >
+                Buka Tugas Bulanan ({monthlyTasks.length})
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -858,9 +895,16 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
       <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-5 shadow-xs">
         <div className="flex items-center justify-between gap-2 mb-3">
           <div>
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-              Ringkasan Tugas Harian
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                Ringkasan Tugas Harian
+              </span>
+              {isDailyDisabledToday && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                  Harian Nonaktif ({isWeekendToday ? 'Sabtu/Minggu' : 'Hari Libur'})
+                </span>
+              )}
+            </div>
             <h2 className="text-base font-bold text-slate-900 tracking-tight">
               Unit {activeUser.unit} • {activeUser.name}
             </h2>
@@ -869,7 +913,9 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
             <span className="text-2xl font-black text-slate-900">
               {completionPercentage}%
             </span>
-            <span className="block text-[10px] text-slate-500 font-semibold">Selesai Hari Ini</span>
+            <span className="block text-[10px] text-slate-500 font-semibold">
+              {isDailyDisabledToday ? 'Harian Off (Tanpa Penalti)' : 'Selesai Hari Ini'}
+            </span>
           </div>
         </div>
 
@@ -1223,8 +1269,18 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                       Clock Out & Penutupan (09:00 - 23:59 WIB)
                     </h3>
                   </div>
-                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-sky-100 text-sky-800 border border-sky-200">
-                    ▲ Prioritas Sore / Petang
+                  <span
+                    className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border ${
+                      isDailyDisabledToday
+                        ? 'bg-slate-100 text-slate-600 border-slate-200'
+                        : 'bg-sky-100 text-sky-800 border-sky-200'
+                    }`}
+                  >
+                    {isDailyDisabledToday
+                      ? isWeekendToday
+                        ? 'Nonaktif (Sabtu/Minggu)'
+                        : 'Nonaktif (Hari Libur)'
+                      : '▲ Prioritas Sore / Petang'}
                   </span>
                 </div>
 
@@ -1263,8 +1319,18 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                       Pre-Readiness Pagi (00:00 - 09:00 WIB)
                     </h3>
                   </div>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-                    ▼ Lewat Batas Waktu 09:00
+                  <span
+                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                      isDailyDisabledToday
+                        ? 'bg-slate-100 text-slate-600 border-slate-200'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {isDailyDisabledToday
+                      ? isWeekendToday
+                        ? 'Nonaktif (Sabtu/Minggu)'
+                        : 'Nonaktif (Hari Libur)'
+                      : '▼ Lewat Batas Waktu 09:00'}
                   </span>
                 </div>
 
@@ -1285,13 +1351,23 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <div className={`w-2.5 h-2.5 rounded-full ${isDailyDisabledToday ? 'bg-slate-400' : 'bg-emerald-500 animate-pulse'}`} />
                     <h3 className="text-xs sm:text-sm font-bold text-slate-900 tracking-tight">
                       Pre-Readiness Pagi (00:00 - 09:00 WIB)
                     </h3>
                   </div>
-                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
-                    ▲ Sedang Berlangsung
+                  <span
+                    className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-md border ${
+                      isDailyDisabledToday
+                        ? 'bg-slate-100 text-slate-600 border-slate-200'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    }`}
+                  >
+                    {isDailyDisabledToday
+                      ? isWeekendToday
+                        ? 'Nonaktif (Sabtu/Minggu)'
+                        : 'Nonaktif (Hari Libur)'
+                      : '▲ Sedang Berlangsung'}
                   </span>
                 </div>
 
@@ -1325,13 +1401,23 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
               <div className="space-y-2.5 pt-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <div className="w-2.5 h-2.5 rounded-full bg-sky-500" />
+                    <div className={`w-2.5 h-2.5 rounded-full ${isDailyDisabledToday ? 'bg-slate-400' : 'bg-sky-500'}`} />
                     <h3 className="text-xs sm:text-sm font-bold text-slate-900 tracking-tight">
                       Clock Out & Penutupan (09:00 - 23:59 WIB)
                     </h3>
                   </div>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200">
-                    ▼ Sore / Petang
+                  <span
+                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
+                      isDailyDisabledToday
+                        ? 'bg-slate-100 text-slate-600 border-slate-200'
+                        : 'bg-sky-50 text-sky-800 border-sky-200'
+                    }`}
+                  >
+                    {isDailyDisabledToday
+                      ? isWeekendToday
+                        ? 'Nonaktif (Sabtu/Minggu)'
+                        : 'Nonaktif (Hari Libur)'
+                      : '▼ Sore / Petang'}
                   </span>
                 </div>
 
@@ -1353,13 +1439,18 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
       {/* TAB CONTENT: MINGGUAN */}
       {activeTab === 'mingguan' && (
         <div className="space-y-3 animate-in fade-in duration-150">
-          <div className="bg-sky-50/70 border border-sky-200/80 rounded-xl p-3 text-xs text-sky-950 flex items-center justify-between">
+          <div className="bg-sky-50/70 border border-sky-200/80 rounded-xl p-3 text-xs text-sky-950 flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Calendar className="w-4 h-4 text-sky-600 shrink-0" />
               <span>
                 <strong>Jadwal Mingguan:</strong> Direset otomatis setiap hari <strong>Senin</strong>.
               </span>
             </div>
+            {isDailyDisabledToday && (
+              <span className="px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[11px]">
+                ✓ Tetap Aktif (Dapat Diisi Saat Sabtu/Minggu)
+              </span>
+            )}
           </div>
 
           {/* PLH Specific: Work Order Pohon Mingguan (Sesuai Permintaan: seperti work order mingguan biasa) */}
@@ -1577,13 +1668,18 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
       {/* TAB CONTENT: BULANAN */}
       {activeTab === 'bulanan' && (
         <div className="space-y-3 animate-in fade-in duration-150">
-          <div className="bg-slate-100 border border-slate-200 rounded-xl p-3 text-xs text-slate-800 flex items-center justify-between">
+          <div className="bg-slate-100 border border-slate-200 rounded-xl p-3 text-xs text-slate-800 flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-slate-600 shrink-0" />
               <span>
                 <strong>Jadwal Bulanan:</strong> Direset otomatis setiap <strong>Tanggal 1</strong> awal bulan.
               </span>
             </div>
+            {isDailyDisabledToday && (
+              <span className="px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[11px]">
+                ✓ Tetap Aktif (Dapat Diisi Saat Sabtu/Minggu)
+              </span>
+            )}
           </div>
 
           <div className="space-y-2">

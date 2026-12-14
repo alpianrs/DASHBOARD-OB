@@ -99,6 +99,8 @@ import {
   isMasterTaskActive,
   isSameDay,
   normalizeDateString,
+  isJakartaWeekend,
+  countWorkdaysExcludingWeekend,
 } from '../utils/dateHelper';
 import {
   getSaturdayOptionsList,
@@ -616,6 +618,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     [startDate, endDate, todayStr]
   );
 
+  const workdaySpan = useMemo(() => {
+    if (dateFilterMode === 'today') {
+      return StorageService.isDayOffToday(todayStr).isOff ? 0 : 1;
+    }
+    return countWorkdaysExcludingWeekend(startDate || todayStr, endDate || todayStr);
+  }, [dateFilterMode, startDate, endDate, todayStr, holidayConfig]);
+
   // Chart 1 Specific: PRE-READINESS Dedicated Task Logs & Status Breakdown
   const {
     preReadinessFilteredLogs,
@@ -681,7 +690,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return sum + activePrMasterTasks.filter((m) => isTaskAssignedToUser(m, user)).length;
     }, 0);
 
-    const factorDays = dateFilterMode === 'today' ? 1 : dateFilterMode === 'all' ? 1 : Math.min(daySpan, 31);
+    const factorDays = dateFilterMode === 'today' ? workdaySpan : dateFilterMode === 'all' ? 1 : Math.min(workdaySpan, 31);
     const expectedPrTarget = Math.max(prDailyTarget * factorDays, tepatCount + telatCount);
     const belumCount = Math.max(0, expectedPrTarget - (tepatCount + telatCount));
     const totalTelatDanBelum = telatCount + belumCount;
@@ -705,7 +714,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       prTotalCount: totalPr,
       statusPieData: pie,
     };
-  }, [taskLogs, masterTasks, targetStaffUsers, dateFilterMode, startDate, endDate, todayStr, daySpan, selectedDivisionFilter, selectedUnitFilter, selectedUserFilter]);
+  }, [taskLogs, masterTasks, targetStaffUsers, dateFilterMode, startDate, endDate, todayStr, workdaySpan, selectedDivisionFilter, selectedUnitFilter, selectedUserFilter]);
 
   // Calculate daily master tasks for filtered scope
   const activeDailyMasterTasks = useMemo(
@@ -723,8 +732,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const expectedTargetTasks =
     dateFilterMode === 'today'
-      ? Math.max(dailyTasksAssignedCount, 1)
-      : Math.max(dailyTasksAssignedCount * Math.min(daySpan, 31), 1);
+      ? Math.max(dailyTasksAssignedCount * workdaySpan, totalCompleted, 1)
+      : Math.max(dailyTasksAssignedCount * Math.min(workdaySpan, 31), totalCompleted, 1);
 
   // Chart Data 3: 15 SOP Criteria Breakdown Calculations (Evaluasi Kordinator)
   const filteredWeeklyScores = useMemo(() => {
@@ -1215,19 +1224,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ]);
 
       const missedList =
-        isUserOnDinas || isSelectedDateDayOff
+        isUserOnDinas || isSelectedDateDayOff.isOff
           ? []
           : userMasterDaily.filter((m) => !userSubmittedTaskIds.has(m.id));
 
-      const totalAssigned = userMasterDaily.length;
+      const totalAssigned = isSelectedDateDayOff.isOff ? 0 : userMasterDaily.length;
       const completedCount = userSubmittedTaskIds.size;
       const missedCount =
-        isSelectedDateDayOff || isUserOnDinas
+        isSelectedDateDayOff.isOff || isUserOnDinas
           ? 0
           : Math.max(0, totalAssigned - completedCount);
 
       let complianceRate = 100;
-      if (isUserOnDinas || isSelectedDateDayOff) {
+      if (isUserOnDinas || isSelectedDateDayOff.isOff) {
         complianceRate = 100;
       } else if (totalAssigned > 0) {
         complianceRate = Math.min(100, Math.round((completedCount / totalAssigned) * 100));
@@ -2523,7 +2532,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </h3>
                   <p className="text-xs text-rose-800/80">
                     Daftar tugas standar kebersihan harian yang belum dikerjakan staff pada tanggal <strong>{startDate}</strong>.
-                    {isSelectedDateDayOff && ' (Catatan: Tanggal ini berstatus Hari Libur / Off, tidak ada penalti)'}
+                    {(isSelectedDateDayOff.isOff || isJakartaWeekend(startDate)) && (
+                      <span>
+                        {' '}
+                        (Catatan: {isSelectedDateDayOff.reason || 'Akhir Pekan (Sabtu/Minggu)'} — tugas harian nonaktif tanpa penalti; Mingguan/Bulanan tetap aktif)
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -3969,26 +3983,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {/* Weekend Automation Toggle */}
             <div className="p-5 rounded-2xl border border-slate-200/80 bg-slate-50/50 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <div>
                   <h4 className="font-bold text-slate-900 text-sm">Jadwal Sabtu & Minggu Otomatis</h4>
                   <p className="text-slate-500 text-[11px]">
-                    Nonaktifkan otomatis tugas harian pada hari Sabtu dan Minggu.
+                    Nonaktifkan otomatis tugas <strong>Harian</strong> pada hari Sabtu & Minggu. Tugas <strong>Mingguan & Bulanan</strong> tetap aktif diisi.
                   </p>
                 </div>
                 <button
                   onClick={handleToggleWeekendOff}
-                  className={`px-4 py-2 rounded-xl font-bold text-xs transition cursor-pointer shadow-xs ${
+                  className={`px-4 py-2 rounded-xl font-bold text-xs transition cursor-pointer shadow-xs shrink-0 ${
                     holidayConfig.autoWeekendOff
                       ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
                       : 'bg-slate-300 text-slate-700 hover:bg-slate-400'
                   }`}
                 >
-                  {holidayConfig.autoWeekendOff ? '✓ Auto Libur Aktif' : '✗ Masuk Manual'}
+                  {holidayConfig.autoWeekendOff ? '✓ Harian Nonaktif (Sabtu/Minggu)' : '✗ Masuk Manual'}
                 </button>
               </div>
               <p className="text-slate-500 text-[11px]">
-                Saat aktif, aplikasi tidak akan mencatat pinalti keterlambatan atau missed task di hari akhir pekan.
+                Saat aktif, petugas tidak bisa mengisi tugas Harian dan tidak terkena pinalti missed task di akhir pekan, namun tetap bebas mengisi tugas Mingguan, Bulanan, Job Bareng, dan Inspeksi.
               </p>
             </div>
           </div>

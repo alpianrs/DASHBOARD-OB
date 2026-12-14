@@ -19,7 +19,7 @@ import {
   MasjidDutyConfig,
   normalizePlhArea,
 } from '../types';
-import { isSameDay, getJakartaDateString, normalizeDateString } from '../utils/dateHelper';
+import { isSameDay, getJakartaDateString, normalizeDateString, getJakartaDayOfWeek } from '../utils/dateHelper';
 import { isAreaOnMasjidDutyThisWeek, getMondayOfWeek } from '../utils/masjidRolling';
 
 export const isPlhUser = (u?: Partial<User> | null): boolean => {
@@ -94,7 +94,7 @@ export const DEFAULT_HOLIDAY_CONFIG: HolidayConfig = {
   isHolidayToday: false,
   holidayReason: 'Libur Nasional / Tanggal Merah',
   workdaysActive: true, // Monday-Friday is standard active schedule
-  autoWeekendOff: false, // Default false: strictly only libur if explicitly turned on by Admin
+  autoWeekendOff: true, // Default true: Sabtu & Minggu tugas harian nonaktif (Mingguan & Bulanan tetap aktif)
   disabledDates: [],
 };
 
@@ -2026,7 +2026,21 @@ export const StorageService = {
   },
 
   getHolidayConfig: (): HolidayConfig => {
-    return getStoredItem<HolidayConfig>(STORAGE_KEYS.HOLIDAY_CONFIG, DEFAULT_HOLIDAY_CONFIG);
+    const config = getStoredItem<HolidayConfig>(STORAGE_KEYS.HOLIDAY_CONFIG, DEFAULT_HOLIDAY_CONFIG);
+    try {
+      const migrated = typeof window !== 'undefined' && window.localStorage?.getItem('lz_fm_weekend_daily_off_v1');
+      if (!migrated) {
+        const updated: HolidayConfig = { ...config, autoWeekendOff: true };
+        setStoredItem(STORAGE_KEYS.HOLIDAY_CONFIG, updated);
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem('lz_fm_weekend_daily_off_v1', '1');
+        }
+        return updated;
+      }
+    } catch {
+      // Ignore storage migration errors
+    }
+    return config;
   },
   saveHolidayConfig: (config: HolidayConfig): void => {
     setStoredItem(STORAGE_KEYS.HOLIDAY_CONFIG, config);
@@ -2079,18 +2093,17 @@ export const StorageService = {
       return { isOff: true, reason: config.holidayReason || 'Libur Terjadwal' };
     }
 
-    // 3. Check weekend rule ONLY IF autoWeekendOff is explicitly enabled by Admin
-    if (config.autoWeekendOff === true) {
-      const parts = checkDateStr.split('-');
-      if (parts.length === 3) {
-        const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        const dayOfWeek = d.getDay(); // 0 = Sunday, 6 = Saturday
-        if (dayOfWeek === 0 || dayOfWeek === 6) {
-          return {
-            isOff: true,
-            reason: dayOfWeek === 0 ? 'Hari Minggu (Weekend Off)' : 'Hari Sabtu (Weekend Off)',
-          };
-        }
+    // 3. Check weekend rule (Sabtu & Minggu menonaktifkan tugas harian; Mingguan & Bulanan tetap aktif)
+    if (config.autoWeekendOff !== false) {
+      const dayOfWeek = getJakartaDayOfWeek(checkDateStr); // 0 = Sunday, 6 = Saturday
+      if (dayOfWeek === 0 || dayOfWeek === 6) {
+        return {
+          isOff: true,
+          reason:
+            dayOfWeek === 0
+              ? 'Hari Minggu (Tugas Harian Nonaktif — Mingguan & Bulanan Tetap Aktif)'
+              : 'Hari Sabtu (Tugas Harian Nonaktif — Mingguan & Bulanan Tetap Aktif)',
+        };
       }
     }
 

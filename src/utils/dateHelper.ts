@@ -36,6 +36,23 @@ const JAKARTA_DISPLAY_FMT = typeof Intl !== 'undefined'
     })
   : null;
 
+const JAKARTA_WEEKDAY_FMT = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      weekday: 'short',
+    })
+  : null;
+
+const JAKARTA_WEEKDAY_MAP: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
 const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -51,6 +68,71 @@ export function getJakartaDateString(date: Date = new Date()): string {
   }
   const local = new Date(date.getTime() + 7 * 60 * 60 * 1000);
   return local.toISOString().split('T')[0];
+}
+
+/**
+ * Returns day of week (0 = Sunday/Minggu, 6 = Saturday/Sabtu) in Asia/Jakarta (WIB) timezone.
+ */
+export function getJakartaDayOfWeek(dateInput?: string | Date | null): number {
+  let d: Date;
+  if (!dateInput) {
+    d = new Date();
+  } else if (dateInput instanceof Date) {
+    d = dateInput;
+  } else {
+    const norm = normalizeDateString(dateInput);
+    d = STRICT_ISO_DATE_RE.test(norm)
+      ? new Date(`${norm}T12:00:00+07:00`)
+      : new Date(String(dateInput));
+  }
+  if (isNaN(d.getTime())) {
+    d = new Date();
+  }
+  try {
+    if (JAKARTA_WEEKDAY_FMT) {
+      const short = JAKARTA_WEEKDAY_FMT.format(d);
+      if (short in JAKARTA_WEEKDAY_MAP) {
+        return JAKARTA_WEEKDAY_MAP[short];
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  const local = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+  return local.getUTCDay();
+}
+
+/**
+ * Returns true if the given date (default today in WIB) falls on Saturday (Sabtu) or Sunday (Minggu).
+ */
+export function isJakartaWeekend(dateInput?: string | Date | null): boolean {
+  const day = getJakartaDayOfWeek(dateInput);
+  return day === 0 || day === 6;
+}
+
+/**
+ * Counts Monday–Friday workdays between two YYYY-MM-DD dates (inclusive).
+ */
+export function countWorkdaysExcludingWeekend(startDateStr: string, endDateStr: string): number {
+  const s = normalizeDateString(startDateStr);
+  const e = normalizeDateString(endDateStr);
+  if (!STRICT_ISO_DATE_RE.test(s) || !STRICT_ISO_DATE_RE.test(e)) return 1;
+  const start = new Date(`${s}T12:00:00+07:00`);
+  const end = new Date(`${e}T12:00:00+07:00`);
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return 0;
+
+  let count = 0;
+  const cur = new Date(start.getTime());
+  let guard = 0;
+  while (cur <= end && guard < 400) {
+    const dow = getJakartaDayOfWeek(cur);
+    if (dow !== 0 && dow !== 6) {
+      count++;
+    }
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    guard++;
+  }
+  return count;
 }
 
 /**

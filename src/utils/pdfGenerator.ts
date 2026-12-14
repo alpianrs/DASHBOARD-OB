@@ -13,10 +13,10 @@ import {
   EVALUATION_CATEGORIES,
   PLH_EVALUATION_CATEGORIES,
 } from '../types';
-import { formatJakartaDisplayDate, getJakartaDateString, normalizeDateString } from './dateHelper';
+import { formatJakartaDisplayDate, getJakartaDateString, isJakartaWeekend, normalizeDateString } from './dateHelper';
 import { getMondayOfWeek } from './masjidRolling';
 import { formatGoogleDriveImageUrl, getGoogleDriveViewLink, extractGoogleDriveFileId } from './driveHelper';
-import { isTaskAssignedToUser } from '../services/storage';
+import { StorageService, isTaskAssignedToUser } from '../services/storage';
 
 const escapeHtml = (val?: string | number | null): string => {
   if (val === undefined || val === null) return '';
@@ -1610,6 +1610,15 @@ function buildWorkOrderReportData(
             isDone,
           });
         } else {
+          const catLower = (mTask.category || 'Harian').toLowerCase();
+          const isDailyTask =
+            !catLower.includes('minggu') &&
+            !catLower.includes('bulan') &&
+            !catLower.includes('job');
+          const isDateOff = isJakartaWeekend(d) || StorageService.isDayOffToday(d).isOff;
+          if (isDailyTask && isDateOff) {
+            return;
+          }
           items.push({
             id: `notdone-${user.id}-${mTask.id}-${d}`,
             date: d,
