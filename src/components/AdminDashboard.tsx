@@ -101,7 +101,9 @@ import {
   normalizeDateString,
   isJakartaWeekend,
   countWorkdaysExcludingWeekend,
+  getMonthStartAndEnd,
 } from '../utils/dateHelper';
+import { getMondayOfWeek, getSundayOfWeek } from '../utils/masjidRolling';
 import {
   getSaturdayOptionsList,
   formatSaturdayDate,
@@ -173,7 +175,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Date filtering state using Jakarta (WIB) timezone
   const todayStr = getJakartaDateString();
-  const [dateFilterMode, setDateFilterMode] = useState<'today' | '7days' | 'month' | 'all' | 'custom'>('today');
+  const [dateFilterMode, setDateFilterMode] = useState<'today' | 'week' | '7days' | 'month' | 'all' | 'custom'>('today');
   const [startDate, setStartDate] = useState<string>(todayStr);
   const [endDate, setEndDate] = useState<string>(todayStr);
   const [selectedUnitFilter, setSelectedUnitFilter] = useState<string>(
@@ -786,14 +788,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const assignedToUser = userObj
         ? masterTasks.filter((t) => isMasterTaskActive(t) && isTaskAssignedToUser(t, userObj)).length
         : 5;
-      const factor = dateFilterMode === 'today' ? 1 : Math.min(daySpan, 31);
+      const factor = dateFilterMode === 'today' ? workdaySpan : Math.min(workdaySpan, 31);
       scope = Math.max(assignedToUser * factor, totalCompletedInFilter, 1);
     } else if (selectedUnitFilter !== 'Semua') {
       const unitStaffCount = allUsers.filter(
         (u) => u.status === 'Aktif' && (u.role === 'user' || u.role === 'kordinator') && (u.unit === selectedUnitFilter || u.unit === 'Semua Unit')
       ).length;
-      const factor = dateFilterMode === 'today' ? 1 : Math.min(daySpan, 31);
-      scope = Math.max(dailyTasksAssignedCount * factor, totalCompletedInFilter, unitStaffCount * 5);
+      const factor = dateFilterMode === 'today' ? workdaySpan : Math.min(workdaySpan, 31);
+      scope = Math.max(dailyTasksAssignedCount * factor, totalCompletedInFilter, unitStaffCount * Math.max(factor, 1));
     }
 
     const incomplete = Math.max(0, scope - totalCompletedInFilter);
@@ -807,7 +809,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     return { targetTasksScope: scope, incompleteTasksCount: incomplete, completionPieData: pie };
-  }, [expectedTargetTasks, selectedUserFilter, selectedUnitFilter, userLookupMaps, masterTasks, dateFilterMode, daySpan, totalCompletedInFilter, allUsers, dailyTasksAssignedCount, totalLogs]);
+  }, [expectedTargetTasks, selectedUserFilter, selectedUnitFilter, userLookupMaps, masterTasks, dateFilterMode, workdaySpan, totalCompletedInFilter, allUsers, dailyTasksAssignedCount, totalLogs]);
 
   const { sop15ChartData, overallAvgSopScore, sopMeetingTargetCount, sopNeedingAttentionCount } = useMemo(() => {
     const data = EVALUATION_CATEGORIES.map((cat, idx) => {
@@ -1694,6 +1696,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setDateFilterMode('week');
+                  const mon = getMondayOfWeek(todayStr);
+                  const sun = getSundayOfWeek(mon);
+                  setStartDate(mon);
+                  setEndDate(sun);
+                  triggerBackgroundFullHistoryPull(mon);
+                }}
+                className={`px-3 py-1.5 rounded-lg font-bold text-xs transition cursor-pointer ${
+                  dateFilterMode === 'week'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+                title="Senin sampai Minggu (akhir minggu)"
+              >
+                Minggu Ini (Sen–Min)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setDateFilterMode('7days');
                   const d = new Date();
                   d.setDate(d.getDate() - 6);
@@ -1712,17 +1733,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 type="button"
                 onClick={() => {
                   setDateFilterMode('month');
-                  const now = new Date();
-                  const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-                  setStartDate(getJakartaDateString(firstDay));
-                  setEndDate(todayStr);
-                  triggerBackgroundFullHistoryPull(getJakartaDateString(firstDay));
+                  const bounds = getMonthStartAndEnd(todayStr);
+                  setStartDate(bounds.startDate);
+                  setEndDate(bounds.endDate);
+                  triggerBackgroundFullHistoryPull(bounds.startDate);
                 }}
                 className={`px-3 py-1.5 rounded-lg font-bold text-xs transition cursor-pointer ${
                   dateFilterMode === 'month'
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
+                title="Tanggal 1 sampai akhir bulan sebelum ganti bulan"
               >
                 Bulan Ini
               </button>
@@ -2123,7 +2144,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Petugas: {selectedUserFilter}
                 </span>
                 <span className="bg-white px-2.5 py-0.5 rounded-lg border border-amber-200 text-slate-800 font-bold">
-                  Rentang: {dateFilterMode === 'today' ? 'Hari Ini' : dateFilterMode === '7days' ? '7 Hari Terakhir' : dateFilterMode === 'month' ? 'Bulan Ini' : dateFilterMode === 'all' ? 'Semua Waktu' : `${startDate} s/d ${endDate}`}
+                  Rentang: {dateFilterMode === 'today' ? 'Hari Ini' : dateFilterMode === 'week' ? 'Minggu Ini (Sen–Min)' : dateFilterMode === '7days' ? '7 Hari Terakhir' : dateFilterMode === 'month' ? 'Bulan Ini (s/d Akhir Bulan)' : dateFilterMode === 'all' ? 'Semua Waktu' : `${startDate} s/d ${endDate}`}
                 </span>
               </div>
 
@@ -5420,7 +5441,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? 'all'
             : dateFilterMode === 'month'
             ? 'monthly'
-            : dateFilterMode === '7days' || dateFilterMode === 'custom'
+            : dateFilterMode === 'week' || dateFilterMode === '7days' || dateFilterMode === 'custom'
             ? 'weekly'
             : 'daily'
         }

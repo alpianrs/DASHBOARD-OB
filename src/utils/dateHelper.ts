@@ -136,6 +136,42 @@ export function countWorkdaysExcludingWeekend(startDateStr: string, endDateStr: 
 }
 
 /**
+ * Returns exact month start (YYYY-MM-01) and end date (akhir bulan sebelum ganti bulan, e.g. 28/29/30/31)
+ * for any YYYY-MM or YYYY-MM-DD input in Jakarta (WIB) time.
+ */
+export function getMonthStartAndEnd(dateOrYm?: string | Date | null): {
+  yearMonth: string;
+  startDate: string;
+  endDate: string;
+  lastDay: number;
+} {
+  let ym = '';
+  if (!dateOrYm) {
+    ym = getJakartaDateString().substring(0, 7);
+  } else if (dateOrYm instanceof Date) {
+    ym = getJakartaDateString(dateOrYm).substring(0, 7);
+  } else {
+    const raw = String(dateOrYm).trim();
+    if (/^\d{4}-\d{2}$/.test(raw)) {
+      ym = raw;
+    } else {
+      ym = (normalizeDateString(raw) || getJakartaDateString()).substring(0, 7);
+    }
+  }
+  const [y, m] = ym.split('-').map(Number);
+  const year = y || Number(getJakartaDateString().substring(0, 4));
+  const month = m || 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const yearMonth = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+  return {
+    yearMonth,
+    startDate: `${yearMonth}-01`,
+    endDate: `${yearMonth}-${String(lastDay).padStart(2, '0')}`,
+    lastDay,
+  };
+}
+
+/**
  * Returns current hour (0-23) in Asia/Jakarta (WIB) timezone.
  */
 export function getJakartaHour(date: Date = new Date()): number {

@@ -9,18 +9,18 @@ export function getMondayOfWeek(dateInput?: string | Date): string {
   const normalized = dateInput
     ? normalizeDateString(dateInput)
     : getJakartaDateString();
-  
+
   const [yearStr, monthStr, dayStr] = normalized.split('-');
-  const d = new Date(Number(yearStr), Number(monthStr) - 1, Number(dayStr));
-  
-  const day = d.getDay(); // 0 = Minggu, 1 = Senin, ..., 6 = Sabtu
+  const d = new Date(Date.UTC(Number(yearStr), Number(monthStr) - 1, Number(dayStr)));
+
+  const day = d.getUTCDay(); // 0 = Minggu, 1 = Senin, ..., 6 = Sabtu
   const diffToMonday = day === 0 ? 6 : day - 1; // Jika Minggu mundur 6 hari, jika Senin mundur 0
-  
-  d.setDate(d.getDate() - diffToMonday);
-  
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const dateNum = String(d.getDate()).padStart(2, '0');
+
+  d.setUTCDate(d.getUTCDate() - diffToMonday);
+
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dateNum = String(d.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${dateNum}`;
 }
 
@@ -28,13 +28,14 @@ export function getMondayOfWeek(dateInput?: string | Date): string {
  * Helper untuk mendapatkan tanggal hari Minggu pada minggu berjalan (Senin + 6 hari).
  */
 export function getSundayOfWeek(mondayDateStr: string): string {
-  const [yearStr, monthStr, dayStr] = mondayDateStr.split('-');
-  const d = new Date(Number(yearStr), Number(monthStr) - 1, Number(dayStr));
-  d.setDate(d.getDate() + 6);
-  
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const dateNum = String(d.getDate()).padStart(2, '0');
+  const normalized = normalizeDateString(mondayDateStr);
+  const [yearStr, monthStr, dayStr] = normalized.split('-');
+  const d = new Date(Date.UTC(Number(yearStr), Number(monthStr) - 1, Number(dayStr)));
+  d.setUTCDate(d.getUTCDate() + 6);
+
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dateNum = String(d.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${dateNum}`;
 }
 

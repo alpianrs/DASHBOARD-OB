@@ -48,10 +48,10 @@ import { MasjidRollingCard } from './MasjidRollingCard';
 import { TreeWorkOrderView, getTreeWeeklyCheckStatus } from './TreeWorkOrderView';
 import { WorkOrderPdfFilterModal } from './WorkOrderPdfFilterModal';
 import { sanitizePlhStaffName } from '../utils/pdfGenerator';
-import { isAreaOnMasjidDutyThisWeek, getMasjidRollingSchedule } from '../utils/masjidRolling';
+import { isAreaOnMasjidDutyThisWeek, getMasjidRollingSchedule, getMondayOfWeek, getSundayOfWeek } from '../utils/masjidRolling';
 import { formatGoogleDriveImageUrl, getGoogleDriveViewLink } from '../utils/driveHelper';
 import { parseInstructionSteps } from '../utils/instructionHelper';
-import { getJakartaDateString, getJakartaHour, isJakartaWeekend, isMasterTaskActive, isJobBarengExpired, isSameDay, normalizeDateString, formatJakartaDisplayDate } from '../utils/dateHelper';
+import { getJakartaDateString, getJakartaHour, getMonthStartAndEnd, isJakartaWeekend, isMasterTaskActive, isJobBarengExpired, isSameDay, normalizeDateString, formatJakartaDisplayDate } from '../utils/dateHelper';
 
 interface UserTaskViewProps {
   activeUser: User;
@@ -99,6 +99,9 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
   const currentHour = getJakartaHour();
   const isPastPreReadiness = currentHour >= 9;
   const isWeekendToday = isJakartaWeekend(today);
+  const currentWeekMonday = getMondayOfWeek(today);
+  const currentWeekSunday = getSundayOfWeek(currentWeekMonday);
+  const currentMonthBounds = getMonthStartAndEnd(today);
   const dayOffStatus = StorageService.isDayOffToday(today);
   const isDailyDisabledToday = dayOffStatus.isOff;
 
@@ -286,21 +289,42 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
     return unitMasterTasks.filter((t) => isTaskAssignedToUser(t, activeUser));
   }, [unitMasterTasks, activeUser]);
 
-  // Today's logs for this active user (strictly matching by userId/userName AND today's date with format tolerance)
-  const userTodayLogs = useMemo(() => {
-    return taskLogs.filter((l) => {
+  // All logs belonging to activeUser with normalized YYYY-MM-DD date
+  const userLogsWithDates = useMemo(() => {
+    const result: { log: TaskLog; logDate: string }[] = [];
+    for (const l of taskLogs) {
       const isUserMatch =
         l.userId === activeUser.id ||
         (l.userName && activeUser.name && l.userName.trim().toLowerCase() === activeUser.name.trim().toLowerCase()) ||
         (activeUser.username && l.userId === activeUser.username) ||
         (activeUser.username && l.userName && l.userName.trim().toLowerCase() === activeUser.username.trim().toLowerCase()) ||
         (activeUser.id && l.userName && l.userName.trim().toLowerCase() === activeUser.id.trim().toLowerCase());
-      const isDateMatch =
-        isSameDay(l.date, today) ||
-        (l.timestamp && isSameDay(l.timestamp, today));
-      return isUserMatch && Boolean(isDateMatch);
-    });
-  }, [taskLogs, activeUser.id, activeUser.name, activeUser.username, today]);
+      if (!isUserMatch) continue;
+      const logDate = normalizeDateString(l.date) || normalizeDateString(l.timestamp);
+      if (!logDate) continue;
+      result.push({ log: l, logDate });
+    }
+    return result;
+  }, [taskLogs, activeUser.id, activeUser.name, activeUser.username]);
+
+  // Today's logs for daily tasks
+  const userTodayLogs = useMemo(() => {
+    return userLogsWithDates.filter(({ logDate }) => logDate === today).map(({ log }) => log);
+  }, [userLogsWithDates, today]);
+
+  // Current week logs (Senin s/d Minggu — terakhir hari Minggu sebelum reset Senin 00:00 WIB)
+  const userCurrentWeekLogs = useMemo(() => {
+    return userLogsWithDates
+      .filter(({ logDate }) => logDate >= currentWeekMonday && logDate <= currentWeekSunday)
+      .map(({ log }) => log);
+  }, [userLogsWithDates, currentWeekMonday, currentWeekSunday]);
+
+  // Current month logs (Tgl 1 s/d Akhir Bulan sebelum ganti bulan)
+  const userCurrentMonthLogs = useMemo(() => {
+    return userLogsWithDates
+      .filter(({ logDate }) => logDate >= currentMonthBounds.startDate && logDate <= currentMonthBounds.endDate)
+      .map(({ log }) => log);
+  }, [userLogsWithDates, currentMonthBounds.startDate, currentMonthBounds.endDate]);
 
   // Active Insidental / Job Bareng for this user (Visible throughout TODAY until the day changes)
   const activeJobs = useMemo(() => {
@@ -472,15 +496,15 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
   };
 
   // Stats calculation (Strictly matched by Task ID or Title/Timing; daily tasks excluded when disabled on weekend/holiday)
-  const totalDailyTasksCount = isDailyDisabledToday
-    ? jobBarengTasks.length
-    : preReadinessTasks.length + clockOutTasks.length + anytimeDailyTasks.length + jobBarengTasks.length;
+  const activeDailyScopeTasks = useMemo(() => {
+    if (isDailyDisabledToday) return jobBarengTasks;
+    return [...preReadinessTasks, ...clockOutTasks, ...anytimeDailyTasks, ...jobBarengTasks];
+  }, [isDailyDisabledToday, preReadinessTasks, clockOutTasks, anytimeDailyTasks, jobBarengTasks]);
+
+  const totalDailyTasksCount = activeDailyScopeTasks.length;
 
   const completedTodayCount = useMemo(() => {
-    const activeScopeTasks = isDailyDisabledToday
-      ? userMasterTasks.filter((t) => normalizeCategory(t.category, t) !== 'Harian')
-      : userMasterTasks;
-    return activeScopeTasks.filter((task) => {
+    return activeDailyScopeTasks.filter((task) => {
       return userTodayLogs.some(
         (l) =>
           doesLogMatchTask(l, task) &&
@@ -490,19 +514,19 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
             Boolean(l.lateReason && l.lateReason.trim().length > 0))
       );
     }).length;
-  }, [userMasterTasks, userTodayLogs, isDailyDisabledToday]);
+  }, [activeDailyScopeTasks, userTodayLogs]);
 
   const lateTodayCount = useMemo(() => {
     if (isDailyDisabledToday) return 0;
-    return userMasterTasks.filter((task) => {
+    return activeDailyScopeTasks.filter((task) => {
       const l = userTodayLogs.find((log) => doesLogMatchTask(log, task));
       return Boolean(l?.isLate || l?.status === 'Terlambat' || (l?.lateReason && l.lateReason.trim().length > 0));
     }).length;
-  }, [userMasterTasks, userTodayLogs, isDailyDisabledToday]);
+  }, [activeDailyScopeTasks, userTodayLogs, isDailyDisabledToday]);
 
   const completionPercentage =
     totalDailyTasksCount > 0
-      ? Math.round((completedTodayCount / totalDailyTasksCount) * 100)
+      ? Math.min(100, Math.round((completedTodayCount / totalDailyTasksCount) * 100))
       : 100;
 
   // Inspections where active user was evaluated (Received)
@@ -541,10 +565,16 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
   };
 
   const renderTaskItem = (task: MasterTask, isPreReadinessSection = false) => {
-    // Robust task log matching by task ID or title + timing using already-filtered userTodayLogs
-    const existingLog = userTodayLogs.find(
-      (l) => doesLogMatchTask(l, task)
-    );
+    const taskCategory = normalizeCategory(task.category, task);
+    const scopedPeriodLogs =
+      taskCategory === 'Mingguan'
+        ? userCurrentWeekLogs
+        : taskCategory === 'Bulanan'
+        ? userCurrentMonthLogs
+        : userTodayLogs;
+
+    // Robust task log matching by task ID or title + timing using period-appropriate logs
+    const existingLog = scopedPeriodLogs.find((l) => doesLogMatchTask(l, task));
 
     const isCompleted =
       existingLog?.status === 'Selesai' ||
@@ -552,7 +582,10 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
       Boolean(existingLog?.photoUrl && existingLog.photoUrl.trim().length > 0) ||
       Boolean(existingLog?.lateReason && existingLog.lateReason.trim().length > 0);
 
-    const taskCategory = normalizeCategory(task.category, task);
+    const existingLogDate = existingLog
+      ? normalizeDateString(existingLog.date) || normalizeDateString(existingLog.timestamp)
+      : '';
+
     const isTaskDisabledToday = isDailyDisabledToday && taskCategory === 'Harian';
     const isPreReadinessTask = normalizeTiming(task.timingType, task) === 'pre_readiness';
     const isLate =
@@ -771,7 +804,16 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                   </span>
                 ) : (
                   <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-bold text-[11px] border border-emerald-200/80 shadow-2xs">
-                    Selesai ✓
+                    {taskCategory === 'Mingguan'
+                      ? 'Selesai Minggu Ini ✓'
+                      : taskCategory === 'Bulanan'
+                      ? 'Selesai Bulan Ini ✓'
+                      : 'Selesai ✓'}
+                  </span>
+                )}
+                {(taskCategory === 'Mingguan' || taskCategory === 'Bulanan') && existingLogDate && existingLogDate !== today && (
+                  <span className="text-[10px] text-slate-500 font-medium">
+                    Dikerjakan: {formatJakartaDisplayDate(existingLogDate)}
                   </span>
                 )}
                 {existingLog?.photoUrl && (
@@ -1070,7 +1112,7 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Mingguan (Senin)
+            Mingguan (s/d Minggu)
           </button>
           <button
             onClick={() => setActiveTab('bulanan')}
@@ -1080,7 +1122,7 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Bulanan (Tgl 1)
+            Bulanan (s/d Akhir Bulan)
           </button>
           <button
             onClick={() => setActiveTab('riwayat')}
@@ -1443,7 +1485,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
             <div className="flex items-center gap-2">
               <Calendar className="w-4 h-4 text-sky-600 shrink-0" />
               <span>
-                <strong>Jadwal Mingguan:</strong> Direset otomatis setiap hari <strong>Senin</strong>.
+                <strong>Jadwal Mingguan (Senin – Minggu):</strong> Batas akhir pengerjaan terakhir di hari{' '}
+                <strong>Minggu ({formatJakartaDisplayDate(currentWeekSunday)})</strong> sebelum reset Senin 00:00 WIB.
               </span>
             </div>
             {isDailyDisabledToday && (
@@ -1672,7 +1715,8 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-slate-600 shrink-0" />
               <span>
-                <strong>Jadwal Bulanan:</strong> Direset otomatis setiap <strong>Tanggal 1</strong> awal bulan.
+                <strong>Jadwal Bulanan (Tgl 1 – Akhir Bulan):</strong> Batas akhir pengerjaan di akhir bulan{' '}
+                <strong>({formatJakartaDisplayDate(currentMonthBounds.endDate)})</strong> sebelum ganti bulan, lalu direset Tanggal 1.
               </span>
             </div>
             {isDailyDisabledToday && (

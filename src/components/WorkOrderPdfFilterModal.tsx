@@ -752,7 +752,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Dari Tanggal:
+                      Dari Tanggal (Senin):
                     </label>
                     <input
                       type="date"
@@ -763,7 +763,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Sampai Tanggal:
+                      Sampai Tanggal (Terakhir Hari Minggu):
                     </label>
                     <input
                       type="date"
@@ -772,6 +772,10 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                       className="w-full px-3 py-2 rounded-xl border border-sky-300 bg-white text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
+                </div>
+                <div className="text-[10.5px] text-sky-900 bg-sky-50 border border-sky-200 p-2 rounded-lg font-medium">
+                  📆 Siklus Mingguan: <strong>{formatJakartaDisplayDate(weekStart)}</strong> s/d{' '}
+                  <strong>{formatJakartaDisplayDate(weekEnd)}</strong> (batas akhir pekerjaan mingguan di hari Minggu).
                 </div>
               </div>
             )}
@@ -846,11 +850,23 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                     <input
                       type="month"
                       value={endMonth}
-                      onChange={(e) => setEndMonth(e.target.value)}
+                      onChange={(e) => {
+                        setEndMonth(e.target.value);
+                        if (startMonth > e.target.value) setStartMonth(e.target.value);
+                      }}
                       className="w-full px-3 py-2 rounded-xl border border-sky-300 bg-white text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-sky-500"
                     />
                   </div>
                 </div>
+                {(() => {
+                  const bounds = getMonthBounds(startMonth, endMonth);
+                  return (
+                    <div className="text-[10.5px] text-sky-900 bg-sky-50 border border-sky-200 p-2 rounded-lg font-medium">
+                      🗓️ Siklus Bulanan: <strong>{formatJakartaDisplayDate(bounds.start)}</strong> s/d{' '}
+                      <strong>{formatJakartaDisplayDate(bounds.end)}</strong> (batas akhir pekerjaan bulanan di akhir bulan sebelum ganti bulan).
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

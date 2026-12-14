@@ -6122,7 +6122,7 @@ mt-plh-02\tPemangkasan Rumput & Pruning Dahan Bawah\tSemua Unit\tMingguan\tanyti
                     </div>
 
                     <div className="text-[10.5px] text-sky-800 bg-sky-50 border border-sky-200 p-2 rounded-lg font-medium">
-                      📅 Rentang Mingguan: <strong>{formatJakartaDisplayDate(pdfStartDate)}</strong> s/d <strong>{formatJakartaDisplayDate(pdfEndDate)}</strong>
+                      📅 Rentang Mingguan: <strong>{formatJakartaDisplayDate(pdfStartDate)}</strong> s/d <strong>{formatJakartaDisplayDate(pdfEndDate)}</strong> (terakhir hari Minggu, reset Senin 00:00 WIB)
                     </div>
                   </div>
                 )}
@@ -6168,7 +6168,7 @@ mt-plh-02\tPemangkasan Rumput & Pruning Dahan Bawah\tSemua Unit\tMingguan\tanyti
                         }}
                         className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer"
                       >
-                        Bulan Berjalan
+                        Bulan Berjalan (s/d Akhir Bulan)
                       </button>
                       <button
                         type="button"
@@ -6179,8 +6179,11 @@ mt-plh-02\tPemangkasan Rumput & Pruning Dahan Bawah\tSemua Unit\tMingguan\tanyti
                         }}
                         className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer"
                       >
-                        Tahun 2026 Penuh
+                        Tahun {getJakartaDateString().substring(0, 4)} Penuh
                       </button>
+                    </div>
+                    <div className="text-[10.5px] text-sky-800 bg-sky-50 border border-sky-200 p-2 rounded-lg font-medium">
+                      🗓️ Siklus Bulanan ditarik penuh dari <strong>Tanggal 1</strong> s/d <strong>Akhir Bulan</strong> sebelum ganti bulan.
                     </div>
                   </div>
                 )}
