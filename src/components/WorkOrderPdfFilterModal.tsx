@@ -100,6 +100,12 @@ const ADMIN_SECTION_OPTIONS: SectionOptionDef[] = [
     desc: 'Status tahapan pohon & penanganan Divisi PLH',
     icon: '🌳',
   },
+  {
+    id: 'pekerjaan_tambahan_plh',
+    label: 'Pekerjaan Tambahan PLH',
+    desc: 'Rekap input pekerjaan tambahan PLH & berapa kali dilakukan',
+    icon: '🛠️',
+  },
 ];
 
 function getMonthBounds(startYm: string, endYm: string): { start: string; end: string } {
@@ -232,7 +238,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
 
   const availableSections = useMemo(() => {
     return ADMIN_SECTION_OPTIONS.filter((sec) => {
-      if (sec.id === 'pohon_plh' && (effectiveDivision === 'OB' || isKepalaUnit)) {
+      if ((sec.id === 'pohon_plh' || sec.id === 'pekerjaan_tambahan_plh') && (effectiveDivision === 'OB' || isKepalaUnit)) {
         return false;
       }
       return true;
@@ -241,6 +247,16 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
 
   const sectionCounts = useMemo(() => {
     if (!isOpen || !enableSectionSelection) return {} as Partial<Record<AdminPdfSectionKey, number>>;
+    const adhocLocal = StorageService.getAdhocDailyTasks();
+    const adhocLogIds = new Set(adhocLocal.map((a) => `tl-adhoc-${a.id}`));
+    const extraAdhocFromLogs = StorageService.getTaskLogs().filter(
+      (l) =>
+        !adhocLogIds.has(l.id) &&
+        (l.id.toLowerCase().startsWith('tl-adhoc-') ||
+          (l.taskId || '').toLowerCase().startsWith('adhoc-') ||
+          (l.taskTitle || '').toLowerCase().includes('[tugas tambahan plh]'))
+    ).length;
+
     return {
       nilai_kordinator: StorageService.getWeeklyScores().length,
       sop_kriteria: StorageService.getWeeklyScores().length,
@@ -249,6 +265,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
       inspeksi_silang: StorageService.getPeerInspections().length,
       dinas_luar: StorageService.getDinasRequests().length,
       pohon_plh: StorageService.getTreeWorkOrders().length,
+      pekerjaan_tambahan_plh: adhocLocal.length + extraAdhocFromLogs,
     } as Partial<Record<AdminPdfSectionKey, number>>;
   }, [isOpen, enableSectionSelection]);
 
@@ -313,7 +330,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
     suggestedPeriod?: 'daily' | 'weekly' | 'monthly' | 'all'
   ) => {
     const filtered = sections.filter(
-      (s) => !(s === 'pohon_plh' && (effectiveDivision === 'OB' || isKepalaUnit))
+      (s) => !((s === 'pohon_plh' || s === 'pekerjaan_tambahan_plh') && (effectiveDivision === 'OB' || isKepalaUnit))
     );
     setSelectedSections(filtered);
     if (suggestedPeriod) {
@@ -382,6 +399,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
       : latestLogs;
     const latestMasterTasks = StorageService.getMasterTasks();
     const latestJobBareng = StorageService.getJobBareng();
+    const latestAdhocTasks = StorageService.getAdhocDailyTasks();
     const latestUsers = lockedStaffUser ? [lockedStaffUser] : StorageService.getUsers();
 
     const filePeriod =
@@ -430,6 +448,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         peerInspections: StorageService.getPeerInspections(),
         dinasRequests: StorageService.getDinasRequests(),
         treeWorkOrders: StorageService.getTreeWorkOrders(),
+        adhocTasks: latestAdhocTasks,
         users: latestUsers,
         generatedByName,
       });
@@ -462,6 +481,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         categoryFilter,
         staffName: staffNameArg,
         staffNames: staffNamesArg,
+        adhocTasks: latestAdhocTasks,
         title,
       }
     );
@@ -551,6 +571,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
                       'inspeksi_silang',
                       'dinas_luar',
                       'pohon_plh',
+                      'pekerjaan_tambahan_plh',
                     ])
                   }
                   className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 transition cursor-pointer"

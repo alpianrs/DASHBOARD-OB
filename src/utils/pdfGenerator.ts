@@ -10,6 +10,7 @@ import {
   WeeklyScore,
   PeerInspection,
   DinasRequest,
+  AdhocDailyTask,
   EVALUATION_CATEGORIES,
   PLH_EVALUATION_CATEGORIES,
 } from '../types';
@@ -1379,6 +1380,7 @@ export interface WorkOrderSummaryPdfOptions {
   categoryFilter?: 'Semua' | 'Harian' | 'Mingguan' | 'Bulanan';
   staffName?: string;
   staffNames?: string[];
+  adhocTasks?: AdhocDailyTask[];
   title?: string;
 }
 
@@ -1390,7 +1392,8 @@ export type AdminPdfSectionKey =
   | 'job_bareng'
   | 'inspeksi_silang'
   | 'dinas_luar'
-  | 'pohon_plh';
+  | 'pohon_plh'
+  | 'pekerjaan_tambahan_plh';
 
 export interface ComprehensiveAdminPdfOptions extends WorkOrderSummaryPdfOptions {
   sections: AdminPdfSectionKey[];
@@ -1401,6 +1404,7 @@ export interface ComprehensiveAdminPdfOptions extends WorkOrderSummaryPdfOptions
   peerInspections?: PeerInspection[];
   dinasRequests?: DinasRequest[];
   treeWorkOrders?: TreeWorkOrder[];
+  adhocTasks?: AdhocDailyTask[];
   users: User[];
   generatedByName?: string;
 }
@@ -1428,11 +1432,41 @@ interface WorkOrderReportItem {
 }
 
 function buildWorkOrderReportData(
-  taskLogs: TaskLog[],
+  taskLogsInput: TaskLog[],
   masterTasks: MasterTask[],
   users: User[],
   options?: WorkOrderSummaryPdfOptions
 ) {
+  // Ensure any local PLH AdhocDailyTask not yet mirrored in taskLogsInput is included once
+  const existingLogIds = new Set((taskLogsInput || []).map((l) => l.id));
+  const extraAdhocLogs: TaskLog[] = (options?.adhocTasks || [])
+    .filter((a) => {
+      const logId = `tl-adhoc-${a.id}`;
+      if (existingLogIds.has(logId) || existingLogIds.has(a.id)) return false;
+      return true;
+    })
+    .map((a) => ({
+      id: `tl-adhoc-${a.id}`,
+      timestamp: a.createdAt || new Date().toISOString(),
+      date: a.date,
+      userId: a.userId,
+      userName: a.userName,
+      userRole: 'user',
+      division: a.division || 'PLH',
+      unit: 'Semua Unit',
+      taskId: a.id,
+      taskTitle: `[Tugas Tambahan PLH] ${a.title} (${a.area})`,
+      category: 'Insidental',
+      isIncidental: true,
+      timingType: 'anytime',
+      status: a.status === 'Selesai' ? 'Selesai' : 'Pending',
+      isLate: false,
+      photoUrl: a.drivePhotoUrl || a.photoUrl,
+      notes: a.notes,
+      area: a.area,
+    }));
+  const taskLogs = extraAdhocLogs.length > 0 ? [...taskLogsInput, ...extraAdhocLogs] : taskLogsInput;
+
   const division = options?.division || 'Semua';
   const startDate = options?.startDate;
   const endDate = options?.endDate;
@@ -2203,6 +2237,356 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
   </table>
 `;
 
+interface PlhAdhocStaffSummary {
+  userName: string;
+  area: string;
+  totalCount: number;
+  completedCount: number;
+  inProgressCount: number;
+  totalMinutes: number;
+  taskTitles: string[];
+}
+
+interface PlhAdhocReportData {
+  items: AdhocDailyTask[];
+  staffCounts: PlhAdhocStaffSummary[];
+  totalCount: number;
+  completedCount: number;
+  totalMinutes: number;
+}
+
+const cleanPlhAdhocTitle = (rawTitle?: string): string => {
+  if (!rawTitle) return 'Pekerjaan Tambahan PLH';
+  return rawTitle
+    .replace(/^\[Tugas Tambahan PLH\]\s*/i, '')
+    .replace(/\s*\((Area [^)]+)\)\s*$/i, '')
+    .trim();
+};
+
+function buildPlhAdhocReportData(
+  adhocTasksInput: AdhocDailyTask[] | undefined,
+  taskLogsInput: TaskLog[] | undefined,
+  users: User[] | undefined,
+  options?: WorkOrderSummaryPdfOptions
+): PlhAdhocReportData {
+  const division = options?.division || 'Semua';
+  if (division === 'OB') {
+    return { items: [], staffCounts: [], totalCount: 0, completedCount: 0, totalMinutes: 0 };
+  }
+
+  const unitFilter = options?.unitFilter && options.unitFilter !== 'Semua' ? options.unitFilter.trim().toLowerCase() : null;
+  const statusFilter = options?.statusFilter && options.statusFilter !== 'Semua' ? options.statusFilter : null;
+  const staffNamesFilter =
+    options?.staffNames && options.staffNames.length > 0
+      ? options.staffNames.map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : options?.staffName && options.staffName !== 'Semua'
+      ? [options.staffName.trim().toLowerCase()]
+      : null;
+
+  const isAllTime = options?.periodType === 'all' || (!options?.startDate && !options?.endDate);
+  const startDate = options?.startDate || '';
+  const endDate = options?.endDate || '';
+
+  const userLookupById = new Map<string, User>();
+  const userLookupByName = new Map<string, User>();
+  (users || []).forEach((u) => {
+    if (u.id) userLookupById.set(u.id, u);
+    if (u.name) userLookupByName.set(u.name.trim().toLowerCase(), u);
+  });
+
+  // Gabungkan data lokal AdhocDailyTask + data TaskLogs_PLH (agar sinkron lintas perangkat / Sheets)
+  const mergedMap = new Map<string, AdhocDailyTask>();
+  const compositeKeys = new Set<string>();
+
+  const registerTask = (entry: AdhocDailyTask) => {
+    if ((entry.division || 'PLH') !== 'PLH') return;
+    const normDate = normalizeDateString(entry.date) || normalizeDateString(entry.createdAt) || getJakartaDateString();
+    const cleanTitle = cleanPlhAdhocTitle(entry.title);
+    const compKey = `${normDate}::${(entry.userName || '').trim().toLowerCase()}::${cleanTitle.toLowerCase()}`;
+    const existingById = mergedMap.get(entry.id);
+    if (existingById) {
+      mergedMap.set(entry.id, {
+        ...existingById,
+        photoUrl: existingById.drivePhotoUrl || existingById.photoUrl || entry.drivePhotoUrl || entry.photoUrl,
+        drivePhotoUrl: existingById.drivePhotoUrl || entry.drivePhotoUrl,
+        estimatedMinutes: existingById.estimatedMinutes || entry.estimatedMinutes || 30,
+      });
+      compositeKeys.add(compKey);
+      return;
+    }
+    if (compositeKeys.has(compKey)) {
+      return;
+    }
+    compositeKeys.add(compKey);
+    mergedMap.set(entry.id, {
+      ...entry,
+      date: normDate,
+      title: cleanTitle,
+    });
+  };
+
+  (adhocTasksInput || []).forEach((a) => registerTask(a));
+
+  (taskLogsInput || []).forEach((l) => {
+    const idLower = (l.id || '').toLowerCase();
+    const taskIdLower = (l.taskId || '').toLowerCase();
+    const titleLower = (l.taskTitle || '').toLowerCase();
+    const isAdhocLog =
+      idLower.startsWith('tl-adhoc-') ||
+      taskIdLower.startsWith('adhoc-') ||
+      titleLower.includes('[tugas tambahan plh]') ||
+      ((l.division || 'OB') === 'PLH' && (Boolean(l.isIncidental) || (l.category || '').toLowerCase() === 'insidental'));
+    if (!isAdhocLog) return;
+
+    const adhocId = l.taskId && l.taskId.startsWith('adhoc-')
+      ? l.taskId
+      : l.id.startsWith('tl-adhoc-')
+      ? l.id.slice('tl-adhoc-'.length)
+      : l.id;
+
+    const uObj = userLookupById.get(l.userId) || userLookupByName.get((l.userName || '').trim().toLowerCase());
+    registerTask({
+      id: adhocId,
+      date: normalizeDateString(l.date) || normalizeDateString(l.timestamp) || getJakartaDateString(),
+      userId: l.userId || uObj?.id || '',
+      userName: l.userName || uObj?.name || 'Petugas PLH',
+      division: 'PLH',
+      area: l.area || uObj?.assignedArea || uObj?.unit || 'Area PLH',
+      title: cleanPlhAdhocTitle(l.taskTitle),
+      notes: l.notes || '',
+      estimatedMinutes: 30,
+      photoUrl: l.photoUrl,
+      drivePhotoUrl: l.photoUrl && l.photoUrl.startsWith('http') ? l.photoUrl : undefined,
+      status: l.status === 'Selesai' || l.status === 'Dinas Luar' ? 'Selesai' : 'Sedang Dikerjakan',
+      completedAt: l.status === 'Selesai' ? l.timestamp : undefined,
+      createdAt: l.timestamp || new Date().toISOString(),
+    });
+  });
+
+  const filteredItems = Array.from(mergedMap.values())
+    .filter((t) => {
+      const tDate = normalizeDateString(t.date) || normalizeDateString(t.createdAt);
+      if (!isAllTime) {
+        if (!tDate) return false;
+        if (startDate && tDate < startDate) return false;
+        if (endDate && tDate > endDate) return false;
+      }
+
+      const uObj = userLookupById.get(t.userId) || userLookupByName.get((t.userName || '').trim().toLowerCase());
+      if (unitFilter) {
+        const candidates = [t.area, uObj?.assignedArea, uObj?.unit]
+          .map((v) => (v || '').trim().toLowerCase())
+          .filter(Boolean);
+        const matchesUnit = candidates.some(
+          (c) => c === unitFilter || c === 'semua unit' || c.includes(unitFilter) || unitFilter.includes(c)
+        );
+        if (!matchesUnit) return false;
+      }
+
+      if (staffNamesFilter && staffNamesFilter.length > 0) {
+        const pool = [t.userName, t.userId, uObj?.name, uObj?.username]
+          .map((v) => (v || '').trim().toLowerCase())
+          .filter(Boolean);
+        const matchesStaff = staffNamesFilter.some((target) =>
+          pool.some((p) => p === target || p.includes(target) || target.includes(p))
+        );
+        if (!matchesStaff) return false;
+      }
+
+      if (statusFilter) {
+        if (statusFilter === 'Selesai' && t.status !== 'Selesai') return false;
+        if (statusFilter === 'Tidak Dikerjakan') return false;
+        if ((statusFilter === 'Terlambat' || statusFilter.startsWith('Terlambat_') || statusFilter === 'Dinas Luar')) {
+          return false;
+        }
+      }
+
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
+  const staffMap = new Map<string, PlhAdhocStaffSummary>();
+  filteredItems.forEach((t) => {
+    const uObj = userLookupById.get(t.userId) || userLookupByName.get((t.userName || '').trim().toLowerCase());
+    const displayName = uObj?.name || t.userName || 'Petugas PLH';
+    const key = displayName.trim().toLowerCase();
+    if (!staffMap.has(key)) {
+      staffMap.set(key, {
+        userName: displayName,
+        area: t.area || uObj?.assignedArea || uObj?.unit || 'Area PLH',
+        totalCount: 0,
+        completedCount: 0,
+        inProgressCount: 0,
+        totalMinutes: 0,
+        taskTitles: [],
+      });
+    }
+    const entry = staffMap.get(key)!;
+    entry.totalCount += 1;
+    if (t.status === 'Selesai') entry.completedCount += 1;
+    else entry.inProgressCount += 1;
+    entry.totalMinutes += Number(t.estimatedMinutes) || 30;
+    const titleLabel = `${t.title} (${formatJakartaDisplayDate(t.date)})`;
+    entry.taskTitles.push(titleLabel);
+  });
+
+  const staffCounts = Array.from(staffMap.values()).sort((a, b) => {
+    if (b.totalCount !== a.totalCount) return b.totalCount - a.totalCount;
+    return a.userName.localeCompare(b.userName);
+  });
+
+  return {
+    items: filteredItems,
+    staffCounts,
+    totalCount: filteredItems.length,
+    completedCount: filteredItems.filter((t) => t.status === 'Selesai').length,
+    totalMinutes: filteredItems.reduce((sum, t) => sum + (Number(t.estimatedMinutes) || 30), 0),
+  };
+}
+
+const renderPlhAdhocSectionHtml = (
+  data: PlhAdhocReportData,
+  periodText: string,
+  sectionPrefix = ''
+): string => {
+  const headingText = sectionPrefix
+    ? `${sectionPrefix} REKAP PEKERJAAN TAMBAHAN PLH & FREKUENSI DILAKUKAN (${data.totalCount} KALI)`
+    : `REKAP PEKERJAAN TAMBAHAN HARIAN / MANDIRI PLH (${data.totalCount} KALI DILAKUKAN)`;
+
+  return `
+    <div style="margin-top: 16px;">
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+        <h4 style="font-size: 11px; font-weight: 800; color: #0f172a; margin: 0; text-transform: uppercase; border-left: 4px solid #047857; padding-left: 8px;">
+          ${headingText}
+        </h4>
+        <span style="font-size: 9px; font-weight: 800; color: #065f46; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 4px; padding: 2px 7px;">
+          Total: ${data.totalCount} Kali Dilakukan • ${data.staffCounts.length} Petugas PLH • ${data.totalMinutes} Menit (${escapeHtml(periodText)})
+        </span>
+      </div>
+
+      ${
+        data.totalCount === 0
+          ? `<div style="padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; color: #64748b; text-align: center; font-size: 9.5px;">
+               Belum ada catatan Input Pekerjaan Tambahan PLH pada rentang waktu yang dipilih (${escapeHtml(periodText)}).
+             </div>`
+          : `
+        <div style="font-size: 9.5px; font-weight: 800; color: #065f46; margin: 6px 0 4px 0;">
+          1. Rekap Jumlah / Frekuensi Pekerjaan Tambahan Per Petugas PLH
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 5%;">No</th>
+              <th style="width: 22%;">Nama Petugas PLH</th>
+              <th style="width: 15%;">Area Kerja PLH</th>
+              <th style="width: 14%; text-align: center;">Berapa Kali Dilakukan</th>
+              <th style="width: 12%; text-align: center;">Status</th>
+              <th style="width: 10%; text-align: center;">Total Durasi</th>
+              <th style="width: 22%;">Pekerjaan Tambahan yang Dikerjakan</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${data.staffCounts
+              .map(
+                (st, idx) => `
+              <tr>
+                <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
+                <td style="vertical-align: top; font-weight: 800; color: #0f172a;">${escapeHtml(st.userName)}</td>
+                <td style="vertical-align: top; font-weight: 600; color: #047857;">${escapeHtml(st.area)}</td>
+                <td style="text-align: center; vertical-align: top;">
+                  <span style="display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #6ee7b7; border-radius: 999px; padding: 2px 8px; font-weight: 900; font-size: 9.5px;">
+                    ${st.totalCount} Kali
+                  </span>
+                </td>
+                <td style="text-align: center; vertical-align: top; font-size: 8.5px;">
+                  <span style="color: #047857; font-weight: 700;">${st.completedCount} Selesai</span>
+                  ${st.inProgressCount > 0 ? `<div style="color: #b45309; font-weight: 600;">${st.inProgressCount} Proses</div>` : ''}
+                </td>
+                <td style="text-align: center; vertical-align: top; font-weight: 700; color: #334155;">${st.totalMinutes} mnt</td>
+                <td style="vertical-align: top; font-size: 8px; color: #334155;">
+                  ${st.taskTitles.map((tt) => `<div>• ${escapeHtml(tt)}</div>`).join('')}
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
+            <tr style="background-color: #f0fdf4; font-weight: 800;">
+              <td colspan="3" style="text-align: right; text-transform: uppercase; font-size: 9px; color: #065f46;">TOTAL PEKERJAAN TAMBAHAN PLH (${escapeHtml(periodText)}):</td>
+              <td style="text-align: center; color: #047857; font-size: 10.5px;">${data.totalCount} Kali</td>
+              <td style="text-align: center; color: #047857;">${data.completedCount} Selesai</td>
+              <td style="text-align: center; color: #065f46;">${data.totalMinutes} mnt</td>
+              <td style="font-size: 8px; color: #065f46;">${data.staffCounts.length} Petugas PLH aktif inisiatif</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div style="font-size: 9.5px; font-weight: 800; color: #334155; margin: 10px 0 4px 0;">
+          2. Detail Rincian Input Pekerjaan Tambahan PLH (${data.items.length} Catatan)
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 4%;">No</th>
+              <th style="width: 14%;">Tanggal & Jam</th>
+              <th style="width: 19%;">Petugas & Area PLH</th>
+              <th style="width: 27%;">Judul Pekerjaan Tambahan</th>
+              <th style="width: 18%;">Status & Foto Bukti (Drive)</th>
+              <th style="width: 18%;">Catatan Pelaksanaan</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${data.items
+              .map((item, idx) => {
+                const photo = item.drivePhotoUrl || item.photoUrl;
+                const timeStr = item.createdAt
+                  ? `${new Date(item.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB`
+                  : '';
+                return `
+              <tr>
+                <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
+                <td style="vertical-align: top;">
+                  <div style="font-weight: 800; color: #0f172a; font-size: 9px;">${formatJakartaDisplayDate(item.date)}</div>
+                  ${timeStr ? `<div style="font-size: 8px; color: #64748b; font-family: monospace;">${timeStr}</div>` : ''}
+                </td>
+                <td style="vertical-align: top;">
+                  <div style="font-weight: 800; color: #0f172a;">${escapeHtml(item.userName)}</div>
+                  <div style="font-size: 8px; color: #047857; font-weight: 700;">${escapeHtml(item.area || 'Area PLH')}</div>
+                </td>
+                <td style="vertical-align: top;">
+                  <div style="font-weight: 800; color: #0f172a;">${escapeHtml(item.title)}</div>
+                  <div style="font-size: 8px; color: #64748b; margin-top: 2px;">Durasi: <strong>${item.estimatedMinutes || 30} Menit</strong></div>
+                </td>
+                <td style="vertical-align: top;">
+                  <span class="badge ${item.status === 'Selesai' ? 'badge-low' : 'badge-medium'}" style="font-size: 7.5px;">
+                    ${escapeHtml(item.status)}
+                  </span>
+                  ${
+                    photo
+                      ? `<div style="margin-top: 4px;">
+                           <img src="${formatGoogleDriveImageUrl(photo)}" style="height: 44px; width: 64px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; display: block;" alt="Foto Pekerjaan Tambahan" />
+                           ${photo.startsWith('http') ? `<a href="${getGoogleDriveViewLink(photo)}" target="_blank" style="font-size: 7.5px; color: #0284c7; text-decoration: underline; display: block; margin-top: 2px; font-weight: 700;">🔗 Link Foto Drive</a>` : ''}
+                         </div>`
+                      : `<div style="font-size: 7.5px; color: #94a3b8; font-style: italic; margin-top: 3px;">Tanpa foto</div>`
+                  }
+                </td>
+                <td style="vertical-align: top; font-size: 8.5px; color: #334155; font-style: italic;">
+                  ${item.notes ? `"${escapeHtml(item.notes)}"` : '<span style="color: #94a3b8;">-</span>'}
+                </td>
+              </tr>
+            `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      `
+      }
+    </div>
+  `;
+};
+
 /**
  * 4. Unduh / Cetak Rekapitulasi Work Order Tugas Harian Resmi untuk Seluruh OB & PLH
  * Mendukung filter harian, mingguan, bulanan, semua waktu, divisi (OB / PLH / Semua), multi-petugas, status, dan menampilkan bukti foto live pengerjaan
@@ -2236,6 +2620,7 @@ export const generateWorkOrderSummaryPdf = (
     periodText,
   } = buildWorkOrderReportData(taskLogs, masterTasks, users, options);
 
+  const plhAdhocData = buildPlhAdhocReportData(options?.adhocTasks, taskLogs, users, options);
   const docHeading = options?.title || 'REKAP REALISASI WORK ORDER TUGAS';
 
   return `
@@ -2278,6 +2663,14 @@ export const generateWorkOrderSummaryPdf = (
             <span class="meta-label">Dokumentasi Foto Bukti (Drive):</span>
             <span class="meta-value">${withPhotos} Tugas Terlampir Foto Bukti Google Drive</span>
           </div>
+          ${
+            division !== 'OB' && plhAdhocData.totalCount > 0
+              ? `<div class="meta-item" style="grid-column: span 2;">
+                   <span class="meta-label">Input Pekerjaan Tambahan PLH (Mandiri):</span>
+                   <span class="meta-value" style="color: #047857; font-weight: 800;">${plhAdhocData.totalCount} Kali Dilakukan oleh ${plhAdhocData.staffCounts.length} Petugas PLH (${plhAdhocData.totalMinutes} Menit)</span>
+                 </div>`
+              : ''
+          }
         </div>
       </div>
 
@@ -2286,6 +2679,8 @@ export const generateWorkOrderSummaryPdf = (
       </h4>
 
       ${renderWorkOrderTableHtml(displayedItems)}
+
+      ${division !== 'OB' && plhAdhocData.totalCount > 0 ? renderPlhAdhocSectionHtml(plhAdhocData, periodText) : ''}
 
       ${division === 'PLH' || division === 'Semua' ? getPlhStatusExplanationBlock() : ''}
 
@@ -2611,6 +3006,9 @@ export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptio
       return true;
     });
 
+  // 7. Filter Pekerjaan Tambahan PLH (Input Mandiri / Harian PLH) + hitung frekuensi berapa kali dilakukan
+  const plhAdhocData = buildPlhAdhocReportData(options.adhocTasks, options.taskLogs, options.users, options);
+
   // Determine smart document title based on selected sections
   const sectionLabelsMap: Record<AdminPdfSectionKey, string> = {
     ringkasan_kpi: 'Ringkasan KPI',
@@ -2621,6 +3019,7 @@ export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptio
     inspeksi_silang: 'Inspeksi Silang',
     dinas_luar: 'Pengajuan Dinas Luar',
     pohon_plh: 'Monitoring Pohon PLH',
+    pekerjaan_tambahan_plh: 'Pekerjaan Tambahan PLH',
   };
 
   let docHeading = options.title || '';
@@ -2635,6 +3034,8 @@ export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptio
       docHeading = 'LAPORAN HASIL INSPEKSI SILANG (PEER INSPECTION)';
     } else if (sections.length === 1 && sections[0] === 'dinas_luar') {
       docHeading = 'REKAPITULASI PENGAJUAN & PERSETUJUAN DINAS LUAR';
+    } else if (sections.length === 1 && sections[0] === 'pekerjaan_tambahan_plh') {
+      docHeading = 'REKAP INPUT PEKERJAAN TAMBAHAN PLH';
     } else if (
       sections.every((s) => s === 'ringkasan_kpi' || s === 'nilai_kordinator' || s === 'sop_kriteria')
     ) {
@@ -2683,9 +3084,9 @@ export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptio
             <div style="font-size: 8px; color: #475569;">${filteredScores.length} Penilaian Tercatat</div>
           </div>
           <div style="background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 8px 10px;">
-            <div style="font-size: 8.5px; color: #92400e; font-weight: 700; text-transform: uppercase;">Job Bareng & Insidental</div>
-            <div style="font-size: 18px; font-weight: 900; color: #b45309; margin-top: 2px;">${filteredJobBareng.length}</div>
-            <div style="font-size: 8px; color: #475569;">${completedJb} Selesai • ${filteredJobBareng.length - completedJb} Aktif/Batal</div>
+            <div style="font-size: 8.5px; color: #92400e; font-weight: 700; text-transform: uppercase;">Job Bareng & Tambahan PLH</div>
+            <div style="font-size: 18px; font-weight: 900; color: #b45309; margin-top: 2px;">${filteredJobBareng.length}${division !== 'OB' && plhAdhocData.totalCount > 0 ? ` + ${plhAdhocData.totalCount}x` : ''}</div>
+            <div style="font-size: 8px; color: #475569;">${completedJb} JB Selesai${division !== 'OB' && plhAdhocData.totalCount > 0 ? ` • ${plhAdhocData.totalCount} Kali Tambahan PLH` : ''}</div>
           </div>
           <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px;">
             <div style="font-size: 8.5px; color: #334155; font-weight: 700; text-transform: uppercase;">Inspeksi & Dinas Luar</div>
@@ -3228,6 +3629,18 @@ export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptio
         </table>
       </div>
     `);
+  }
+
+  // SECTION: Input Pekerjaan Tambahan PLH (Muncul jika dicentang ATAU otomatis saat cetak Work Order / Job Bareng PLH jika ada datanya)
+  const shouldIncludePlhAdhocSection =
+    division !== 'OB' &&
+    (sectionSet.has('pekerjaan_tambahan_plh') ||
+      ((sectionSet.has('work_order') || sectionSet.has('job_bareng') || sectionSet.has('ringkasan_kpi')) &&
+        plhAdhocData.totalCount > 0));
+
+  if (shouldIncludePlhAdhocSection) {
+    const secCode = nextSectionLetter();
+    partsHtml.push(renderPlhAdhocSectionHtml(plhAdhocData, woData.periodText, `${secCode}.`));
   }
 
   return `

@@ -172,8 +172,12 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
       createdAt: now.toISOString(),
     };
 
-    StorageService.addAdhocDailyTask(newTask);
+    const createdLog = StorageService.addAdhocDailyTask(newTask);
     setAdhocTasks(StorageService.getAdhocDailyTasks(today));
+    if (onRefreshFromStorage) {
+      onRefreshFromStorage();
+    }
+    GoogleSheetsService.logTaskToSheets(createdLog).catch(console.warn);
     GoogleSheetsService.saveAdhocDailyTasksToSheets().catch(console.warn);
     setAdhocTitle('');
     setAdhocNotes('');

@@ -2519,7 +2519,7 @@ export const StorageService = {
   saveAdhocDailyTasks: (tasks: AdhocDailyTask[]): void => {
     setStoredItem(STORAGE_KEYS.ADHOC_DAILY_TASKS, tasks);
   },
-  addAdhocDailyTask: (task: AdhocDailyTask): void => {
+  addAdhocDailyTask: (task: AdhocDailyTask): TaskLog => {
     const list = StorageService.getAdhocDailyTasks();
     list.unshift(task);
     StorageService.saveAdhocDailyTasks(list);
@@ -2551,6 +2551,7 @@ export const StorageService = {
       logs.unshift(taskLog);
       StorageService.saveTaskLogs(logs);
     }
+    return taskLog;
   },
 
   // Record a new inspection in tree history

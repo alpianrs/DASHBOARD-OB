@@ -200,11 +200,12 @@ export const InitiativeDiagramSection: React.FC<InitiativeDiagramSectionProps> =
       createdAt: now.toISOString(),
     };
 
-    StorageService.addAdhocDailyTask(newTask);
+    const createdLog = StorageService.addAdhocDailyTask(newTask);
     const updated = StorageService.getAdhocDailyTasks();
     setAdhocTasks(updated);
 
-    // Sync to Sheets
+    // Sync to Sheets (TaskLogs_PLH + AdhocTasks)
+    GoogleSheetsService.logTaskToSheets(createdLog).catch(console.warn);
     GoogleSheetsService.saveAdhocDailyTasksToSheets(updated).catch(console.warn);
 
     setIsAddModalOpen(false);
