@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Sparkles,
   Users,
@@ -50,6 +50,16 @@ export const InitiativeDiagramSection: React.FC<InitiativeDiagramSectionProps> =
   const [adhocTasks, setAdhocTasks] = useState<AdhocDailyTask[]>(() =>
     StorageService.getAdhocDailyTasks()
   );
+
+  useEffect(() => {
+    const handleAdhocUpdate = () => {
+      setAdhocTasks(StorageService.getAdhocDailyTasks());
+    };
+    window.addEventListener('lazuardi-adhoc-updated', handleAdhocUpdate);
+    return () => {
+      window.removeEventListener('lazuardi-adhoc-updated', handleAdhocUpdate);
+    };
+  }, []);
 
   // Photo modal preview
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
@@ -204,9 +214,12 @@ export const InitiativeDiagramSection: React.FC<InitiativeDiagramSectionProps> =
     const updated = StorageService.getAdhocDailyTasks();
     setAdhocTasks(updated);
 
-    // Sync to Sheets (TaskLogs_PLH + AdhocTasks)
-    GoogleSheetsService.logTaskToSheets(createdLog).catch(console.warn);
-    GoogleSheetsService.saveAdhocDailyTasksToSheets(updated).catch(console.warn);
+    // Sync sequentially to TaskLogs_PLH and PekerjaanTambahan_PLH
+    GoogleSheetsService.logTaskToSheets(createdLog)
+      .catch(console.warn)
+      .finally(() => {
+        GoogleSheetsService.saveAdhocDailyTasksToSheets(StorageService.getAdhocDailyTasks()).catch(console.warn);
+      });
 
     setIsAddModalOpen(false);
     setNewTitle('');

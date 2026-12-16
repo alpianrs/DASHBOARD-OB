@@ -284,7 +284,7 @@ export interface SyncConfig {
 
 export interface PendingSyncItem {
   id: string;
-  type: 'logTask' | 'peerInspection' | 'dinas' | 'weeklyScore' | 'jobBareng';
+  type: 'logTask' | 'peerInspection' | 'dinas' | 'weeklyScore' | 'jobBareng' | 'adhocTasks';
   payload: any;
   timestamp: string;
   retryCount: number;

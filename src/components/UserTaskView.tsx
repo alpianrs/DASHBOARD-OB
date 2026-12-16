@@ -137,6 +137,16 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    const handleAdhocUpdate = () => {
+      setAdhocTasks(StorageService.getAdhocDailyTasks(today));
+    };
+    window.addEventListener('lazuardi-adhoc-updated', handleAdhocUpdate);
+    return () => {
+      window.removeEventListener('lazuardi-adhoc-updated', handleAdhocUpdate);
+    };
+  }, [today]);
+
   const handleOpenTreeWithAction = (treeId: string, action: 'inspect' | 'treatment' | 'history') => {
     setTreeInitialId(treeId);
     setTreeInitialAction(action);
@@ -150,7 +160,7 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
     setTreeOrders(StorageService.getTreeWorkOrders());
   };
 
-  const handleSaveAdhocTask = (e: React.FormEvent) => {
+  const handleSaveAdhocTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adhocTitle.trim()) return;
 
@@ -177,13 +187,47 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
     if (onRefreshFromStorage) {
       onRefreshFromStorage();
     }
-    GoogleSheetsService.logTaskToSheets(createdLog).catch(console.warn);
-    GoogleSheetsService.saveAdhocDailyTasksToSheets().catch(console.warn);
     setAdhocTitle('');
     setAdhocNotes('');
     setAdhocPhoto('');
     setShowAdhocModal(false);
     setIsSubmittingAdhoc(false);
+
+    // Sync sequentially so Drive photo URL from logTaskToSheets is reused in PekerjaanTambahan_PLH
+    try {
+      await GoogleSheetsService.logTaskToSheets(createdLog);
+    } catch (err) {
+      console.warn('logTaskToSheets adhoc error:', err);
+    }
+    try {
+      await GoogleSheetsService.saveAdhocDailyTasksToSheets();
+    } catch (err) {
+      console.warn('saveAdhocDailyTasksToSheets error:', err);
+    }
+  };
+
+  const handleCompleteAdhocTask = async (task: AdhocDailyTask) => {
+    if (task.status === 'Selesai') return;
+    const updatedTask: AdhocDailyTask = {
+      ...task,
+      status: 'Selesai',
+      completedAt: new Date().toISOString(),
+    };
+    const updatedLog = StorageService.updateAdhocDailyTask(updatedTask);
+    setAdhocTasks(StorageService.getAdhocDailyTasks(today));
+    if (onRefreshFromStorage) {
+      onRefreshFromStorage();
+    }
+    try {
+      await GoogleSheetsService.logTaskToSheets(updatedLog);
+    } catch (err) {
+      console.warn(err);
+    }
+    try {
+      await GoogleSheetsService.saveAdhocDailyTasksToSheets();
+    } catch (err) {
+      console.warn(err);
+    }
   };
 
   const userAreaTrees = useMemo(() => {
@@ -1267,10 +1311,22 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
                           <span>Lihat Foto</span>
                         </button>
                       )}
-                      <span className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-600 text-white flex items-center gap-1 shadow-2xs">
-                        <Check className="w-3 h-3" />
-                        <span>{t.status}</span>
-                      </span>
+                      {t.status === 'Selesai' ? (
+                        <span className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-emerald-600 text-white flex items-center gap-1 shadow-2xs">
+                          <Check className="w-3 h-3" />
+                          <span>{t.status}</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleCompleteAdhocTask(t)}
+                          className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-emerald-600 text-white flex items-center gap-1 shadow-2xs cursor-pointer transition-colors"
+                          title="Klik untuk tandai Selesai & simpan ke Google Sheet"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>Selesaikan</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}

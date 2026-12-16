@@ -287,7 +287,14 @@ function setupDatabase() {
   var initialTreeLogs = [];
   createOrSetupSheet(ss, "TaskLogs_Pohon", treeLogsHeader, initialTreeLogs, "#15803d");
 
-  return { success: true, message: "Database Lazuardi FM (Sheet Khusus OB & PLH Terpisah + WorkOrder_Pohon & TaskLogs_Pohon) berhasil disetup otomatis!" };
+  // 14. Setup Sheet: PekerjaanTambahan_PLH (Pekerjaan Tambahan / Inisiatif Mandiri Khusus PLH)
+  var adhocHeader = [
+    "ID", "Date", "UserID", "UserName", "Division", "Area",
+    "Title", "Notes", "EstimatedMinutes", "PhotoURL", "Status", "CompletedAt", "CreatedAt"
+  ];
+  createOrSetupSheet(ss, "PekerjaanTambahan_PLH", adhocHeader, [], "#059669");
+
+  return { success: true, message: "Database Lazuardi FM (Sheet Khusus OB & PLH Terpisah + WorkOrder_Pohon, TaskLogs_Pohon & PekerjaanTambahan_PLH) berhasil disetup otomatis!" };
 }
 
 // Helper: Buat sheet dengan format profesional jika belum ada
@@ -359,6 +366,7 @@ function doGet(e) {
       weeklyScores_plh: readSheet(ss, "WeeklyScores_PLH", 500, fetchAll),
       workOrderPohon: readSheet(ss, "WorkOrder_Pohon", 0, true),
       taskLogs_pohon: readSheet(ss, "TaskLogs_Pohon", 0, true),
+      adhocTasks_plh: readSheet(ss, "PekerjaanTambahan_PLH", 0, true),
       dinasRequests: readSheet(ss, "DinasRequests", 0, true),
       peerInspections: readSheet(ss, "PeerInspections", 500, fetchAll),
       timestamp: new Date().toISOString()
@@ -425,6 +433,10 @@ function doPost(e) {
     if (payload.action === "saveDinas" && payload.dinasRequests) {
       writeSheet(ss, "DinasRequests", payload.dinasRequests);
       return jsonOutput({ success: true, message: "DinasRequests berhasil diperbarui!" });
+    }
+    if (payload.action === "saveAdhocTasks" && payload.adhocTasks) {
+      writeSheet(ss, "PekerjaanTambahan_PLH", payload.adhocTasks);
+      return jsonOutput({ success: true, message: "PekerjaanTambahan_PLH berhasil diperbarui!" });
     }
 
     // 1. Single Task Log Real-time Append / Upsert (Rute otomatis ke TaskLogs_PLH vs TaskLogs)
@@ -577,6 +589,7 @@ function doPost(e) {
     if (payload.weeklyScores_plh && payload.weeklyScores_plh.length) writeSheet(ss, "WeeklyScores_PLH", payload.weeklyScores_plh);
     if (payload.workOrderPohon && payload.workOrderPohon.length) writeSheet(ss, "WorkOrder_Pohon", payload.workOrderPohon);
     if (payload.taskLogsPohon && payload.taskLogsPohon.length) writeSheet(ss, "TaskLogs_Pohon", payload.taskLogsPohon);
+    if (payload.adhocTasks && payload.adhocTasks.length) writeSheet(ss, "PekerjaanTambahan_PLH", payload.adhocTasks);
 
     if (payload.dinasRequests && payload.dinasRequests.length) writeSheet(ss, "DinasRequests", payload.dinasRequests);
     if (payload.peerInspections && payload.peerInspections.length) writeSheet(ss, "PeerInspections", payload.peerInspections);
@@ -622,7 +635,11 @@ function readSheet(ss, sheetName, limit, fetchAll) {
   for (var r = 0; r < rows.length; r++) {
     var row = rows[r];
     if (row[1] instanceof Date) {
-      row[1] = Utilities.formatDate(row[1], "GMT+7", "yyyy-MM-dd HH:mm:ss");
+      row[1] = Utilities.formatDate(
+        row[1],
+        "GMT+7",
+        sheetName === "PekerjaanTambahan_PLH" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss"
+      );
     }
     if (row[2] instanceof Date) {
       row[2] = Utilities.formatDate(row[2], "GMT+7", "yyyy-MM-dd");
@@ -927,6 +944,47 @@ function writeSheet(ss, sheetName, rows) {
         }
         rows = mergedUserRows;
       }
+    } else if (sheetName === "PekerjaanTambahan_PLH") {
+      // Konversi foto base64 ke Google Drive & lindungi riwayat pekerjaan tambahan PLH berdasarkan ID (col 0)
+      for (var ar = 1; ar < rows.length; ar++) {
+        var aRow = rows[ar];
+        if (aRow && aRow[9] && typeof aRow[9] === "string" && (aRow[9].indexOf("data:image") === 0 || aRow[9].length > 500)) {
+          var adhocStaff = (aRow[3] || "plh").toString().replace(/\\s+/g, "_");
+          aRow[9] = saveBase64ImageToDrive(aRow[9], "tambahan_PLH_" + adhocStaff + "_" + ar + "_" + (new Date().getTime()) + ".jpg");
+        }
+      }
+
+      var existingAdhocData = sheet.getDataRange().getValues();
+      if (existingAdhocData.length > 1) {
+        var existingAdhocMap = {};
+        for (var exa = 1; exa < existingAdhocData.length; exa++) {
+          var exaRow = existingAdhocData[exa];
+          var exaId = String(exaRow[0] || "").trim();
+          if (exaId && exaId !== "ID") existingAdhocMap[exaId] = exaRow;
+        }
+        for (var inA = 1; inA < rows.length; inA++) {
+          var inARow = rows[inA];
+          var inAId = String(inARow[0] || "").trim();
+          if (inAId && inAId !== "ID") {
+            if (existingAdhocMap[inAId]) {
+              var mergedARow = existingAdhocMap[inAId].slice(0);
+              for (var ac = 0; ac < inARow.length; ac++) {
+                if (inARow[ac] !== "" && inARow[ac] !== null && inARow[ac] !== undefined) {
+                  mergedARow[ac] = inARow[ac];
+                }
+              }
+              existingAdhocMap[inAId] = mergedARow;
+            } else {
+              existingAdhocMap[inAId] = inARow;
+            }
+          }
+        }
+        var mergedAdhocRows = [rows[0]];
+        for (var aKey in existingAdhocMap) {
+          mergedAdhocRows.push(existingAdhocMap[aKey]);
+        }
+        rows = mergedAdhocRows;
+      }
     }
 
     // Normalisasi setiap baris agar panjang kolom seragam dengan header (mencegah error dimensi setValues)
@@ -996,7 +1054,7 @@ function convertExistingBase64PhotosToDrive() {
 // Cek statistik jumlah baris data
 function checkDatabaseStats() {
   var ss = SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(SPREADSHEET_ID);
-  var sheets = ["Users", "MasterTask", "TaskLogs", "JobBareng", "DinasRequests", "PeerInspections", "WeeklyScores"];
+  var sheets = ["Users", "MasterTask", "MasterTask_PLH", "TaskLogs", "TaskLogs_PLH", "PekerjaanTambahan_PLH", "JobBareng", "JobBareng_PLH", "WorkOrder_Pohon", "TaskLogs_Pohon", "DinasRequests", "PeerInspections", "WeeklyScores", "WeeklyScores_PLH"];
   var report = "📊 STATISTIK DATA LAZUARDI FM:\\n\\n";
   sheets.forEach(function(name) {
     var s = ss.getSheetByName(name);
@@ -1128,11 +1186,15 @@ export const GoogleSheetsService = {
       for (const item of queue) {
         try {
           if (item.type === 'logTask' && item.payload?.logRow) {
+            const logDivision =
+              item.payload.log?.division ||
+              (String(item.payload.logRow?.[20] || '').toUpperCase() === 'PLH' ? 'PLH' : 'OB');
             const res = await fetch(syncConfig.webAppUrl, {
               method: 'POST',
               headers: { 'Content-Type': 'text/plain;charset=utf-8' },
               body: JSON.stringify({
                 action: 'logTask',
+                division: logDivision,
                 logRow: item.payload.logRow,
               }),
             });
@@ -1208,6 +1270,21 @@ export const GoogleSheetsService = {
               body: JSON.stringify({
                 action: 'saveJobBareng',
                 jobBareng: item.payload.jobBareng,
+              }),
+            });
+            if (res.ok) {
+              StorageService.removeFromPendingQueue(item.id);
+            } else {
+              StorageService.incrementPendingRetry(item.id);
+              break;
+            }
+          } else if (item.type === 'adhocTasks' && item.payload?.adhocTasks) {
+            const res = await fetch(syncConfig.webAppUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'saveAdhocTasks',
+                adhocTasks: item.payload.adhocTasks,
               }),
             });
             if (res.ok) {
@@ -1308,6 +1385,7 @@ export const GoogleSheetsService = {
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
             action: 'logTask',
+            division: log.division || 'OB',
             logRow,
           }),
         });
@@ -1316,6 +1394,18 @@ export const GoogleSheetsService = {
           if (resJson && resJson.photoUrl && resJson.photoUrl.startsWith('http')) {
             log.photoUrl = resJson.photoUrl;
             StorageService.updateTaskLog(log);
+            // Also update mirrored AdhocDailyTask drivePhotoUrl if applicable
+            if (log.id.startsWith('tl-adhoc-') || log.taskId?.startsWith('adhoc-')) {
+              const targetAdhocId = log.taskId?.startsWith('adhoc-') ? log.taskId : log.id.slice('tl-adhoc-'.length);
+              const existingAdhoc = StorageService.getAdhocDailyTasks().find((a) => a.id === targetAdhocId);
+              if (existingAdhoc) {
+                StorageService.updateAdhocDailyTask({
+                  ...existingAdhoc,
+                  drivePhotoUrl: resJson.photoUrl,
+                  photoUrl: resJson.photoUrl,
+                });
+              }
+            }
           }
           // Remove from pending queue on verified delivery
           StorageService.removeFromPendingQueue(log.id);
@@ -1330,9 +1420,10 @@ export const GoogleSheetsService = {
 
     // 2. Direct Google Sheets REST API append fallback (if OAuth token present)
     if (token) {
+      const targetRestSheet = (log.division || '').toUpperCase() === 'PLH' ? 'TaskLogs_PLH' : 'TaskLogs';
       try {
         await fetch(
-          `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/TaskLogs!A:U:append?valueInputOption=USER_ENTERED`,
+          `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${targetRestSheet}!A:U:append?valueInputOption=USER_ENTERED`,
           {
             method: 'POST',
             headers: {
@@ -1768,35 +1859,69 @@ export const GoogleSheetsService = {
     return { success: true, message: 'Penilaian mingguan tersimpan secara lokal.', timestamp: now };
   },
 
-  // Lightweight Targeted Sync: Save AdhocDailyTasks (Tugas Tambahan / Inisiatif PLH)
+  // Lightweight Targeted Sync: Save AdhocDailyTasks (Tugas Tambahan / Inisiatif PLH -> PekerjaanTambahan_PLH + TaskLogs_PLH)
   saveAdhocDailyTasksToSheets: async (tasksInput?: AdhocDailyTask[]): Promise<SyncResult> => {
     const syncConfig = StorageService.getSyncConfig();
+    const token = getCachedAccessToken();
     const now = new Date().toISOString();
     const tasks = tasksInput || StorageService.getAdhocDailyTasks();
     if (!tasks || tasks.length === 0) {
       return { success: true, message: 'Belum ada data tugas tambahan.', timestamp: now };
     }
 
+    // Ensure every AdhocDailyTask has a mirrored TaskLog entry in local storage (using Drive link if available)
+    const currentLogs = StorageService.getTaskLogs();
+    const logsById = new Map(currentLogs.map((l) => [l.id, l]));
+    let logsChanged = false;
+    for (const t of tasks) {
+      const mirrored = StorageService.buildTaskLogFromAdhoc(t);
+      const existingLog = logsById.get(mirrored.id);
+      if (!existingLog) {
+        currentLogs.unshift(mirrored);
+        logsById.set(mirrored.id, mirrored);
+        logsChanged = true;
+      } else if (existingLog.photoUrl && existingLog.photoUrl.startsWith('http') && !t.drivePhotoUrl) {
+        t.drivePhotoUrl = existingLog.photoUrl;
+        t.photoUrl = existingLog.photoUrl;
+      }
+    }
+    if (logsChanged) {
+      StorageService.saveTaskLogs(currentLogs);
+    }
+
+    const rows = [
+      ['ID', 'Date', 'UserID', 'UserName', 'Division', 'Area', 'Title', 'Notes', 'EstimatedMinutes', 'PhotoURL', 'Status', 'CompletedAt', 'CreatedAt'],
+      ...tasks.map((t) => {
+        const linkedLog = logsById.get(`tl-adhoc-${t.id}`);
+        const linkedHttp = linkedLog?.photoUrl?.startsWith('http') ? linkedLog.photoUrl : '';
+        return [
+          t.id,
+          t.date,
+          t.userId,
+          t.userName,
+          t.division || 'PLH',
+          t.area || '',
+          t.title,
+          t.notes || '',
+          t.estimatedMinutes || 30,
+          t.drivePhotoUrl || linkedHttp || t.photoUrl || '',
+          t.status,
+          t.completedAt || '',
+          t.createdAt || now,
+        ];
+      }),
+    ];
+
+    const queueId = 'adhoc-sync-batch';
+    StorageService.addToPendingQueue({
+      id: queueId,
+      type: 'adhocTasks',
+      payload: { adhocTasks: rows },
+      timestamp: now,
+    });
+
     if (syncConfig.webAppUrl && syncConfig.webAppUrl.startsWith('http')) {
       try {
-        const rows = [
-          ['ID', 'Date', 'UserID', 'UserName', 'Division', 'Area', 'Title', 'Notes', 'EstimatedMinutes', 'PhotoURL', 'Status', 'CompletedAt', 'CreatedAt'],
-          ...tasks.map((t) => [
-            t.id,
-            t.date,
-            t.userId,
-            t.userName,
-            t.division || 'PLH',
-            t.area || '',
-            t.title,
-            t.notes || '',
-            t.estimatedMinutes || 30,
-            t.drivePhotoUrl || t.photoUrl || '',
-            t.status,
-            t.completedAt || '',
-            t.createdAt || now,
-          ]),
-        ];
         const res = await fetch(syncConfig.webAppUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1806,13 +1931,36 @@ export const GoogleSheetsService = {
           }),
         });
         if (res.ok) {
-          return { success: true, message: 'Tugas tambahan inisiatif tersimpan di sheet!', timestamp: now };
+          StorageService.removeFromPendingQueue(queueId);
+          syncConfig.lastSyncTime = now;
+          StorageService.saveSyncConfig(syncConfig);
+          return { success: true, message: 'Tugas tambahan PLH tersimpan di PekerjaanTambahan_PLH & TaskLogs_PLH!', timestamp: now };
         }
+        StorageService.incrementPendingRetry(queueId);
       } catch (e) {
-        console.warn('Adhoc tasks sync failed:', e);
+        console.warn('Adhoc tasks sync failed, queued for retry:', e);
+        StorageService.incrementPendingRetry(queueId);
       }
     }
-    return { success: true, message: 'Tugas tambahan tersimpan secara lokal.', timestamp: now };
+
+    if (token) {
+      try {
+        await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/PekerjaanTambahan_PLH!A1:M${rows.length + 10}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ values: rows }),
+          }
+        );
+        StorageService.removeFromPendingQueue(queueId);
+        return { success: true, message: 'Tugas tambahan PLH tersimpan via REST API!', timestamp: now };
+      } catch (err: any) {
+        console.warn('Direct REST AdhocTasks sync failed:', err);
+      }
+    }
+
+    return { success: true, message: 'Tugas tambahan tersimpan secara lokal & masuk antrean sinkronisasi.', timestamp: now };
   },
 
   // Lightweight Targeted Sync: Save TreeWorkOrders only
@@ -2042,7 +2190,24 @@ export const GoogleSheetsService = {
     const plhTaskRows = [taskHeader, ...plhTasks.map(mapTaskRow)];
 
     // 3. Prepare TaskLogs values (Split OB and PLH into separate sheets)
+    // Backfill any AdhocDailyTask items that are not yet mirrored in TaskLogs so TaskLogs_PLH receives all historical entries
     const allLogs = StorageService.getTaskLogs();
+    const localAdhocTasks = StorageService.getAdhocDailyTasks();
+    if (localAdhocTasks.length > 0) {
+      const existingLogIds = new Set(allLogs.map((l) => l.id));
+      let adhocBackfilled = false;
+      for (const a of localAdhocTasks) {
+        const mirrored = StorageService.buildTaskLogFromAdhoc(a);
+        if (!existingLogIds.has(mirrored.id)) {
+          allLogs.unshift(mirrored);
+          existingLogIds.add(mirrored.id);
+          adhocBackfilled = true;
+        }
+      }
+      if (adhocBackfilled) {
+        StorageService.saveTaskLogs(allLogs);
+      }
+    }
     const mapLogRow = (l: TaskLog) => {
       const isLate = l.isLate || l.status === 'Terlambat';
       const hasReason = Boolean(l.lateReason && l.lateReason.trim().length > 0);
@@ -2098,6 +2263,27 @@ export const GoogleSheetsService = {
     const plhLogs = allLogs.filter((l) => l.division === 'PLH');
     const obLogRows = [logHeader, ...obLogs.map(mapLogRow)];
     const plhLogRows = [logHeader, ...plhLogs.map(mapLogRow)];
+
+    // 3b. Prepare PekerjaanTambahan_PLH values (AdhocDailyTask)
+    const adhocHeader = ['ID', 'Date', 'UserID', 'UserName', 'Division', 'Area', 'Title', 'Notes', 'EstimatedMinutes', 'PhotoURL', 'Status', 'CompletedAt', 'CreatedAt'];
+    const adhocRows = [
+      adhocHeader,
+      ...localAdhocTasks.map((t) => [
+        t.id,
+        t.date,
+        t.userId,
+        t.userName,
+        t.division || 'PLH',
+        t.area || '',
+        t.title,
+        t.notes || '',
+        t.estimatedMinutes || 30,
+        t.drivePhotoUrl || t.photoUrl || '',
+        t.status,
+        t.completedAt || '',
+        t.createdAt || now,
+      ]),
+    ];
 
     // 4. Prepare JobBareng values (Split OB and PLH into separate sheets)
     const allJobs = StorageService.getJobBareng();
@@ -2327,6 +2513,7 @@ export const GoogleSheetsService = {
           weeklyScores_plh: plhWeeklyRows,
           workOrderPohon: workOrderRows,
           taskLogsPohon: treeLogRows.length > 1 ? treeLogRows : undefined,
+          adhocTasks: adhocRows.length > 1 ? adhocRows : undefined,
           dinasRequests: dinasRows,
           peerInspections: peerRows,
         };
@@ -2374,6 +2561,9 @@ export const GoogleSheetsService = {
         { range: 'WeeklyScores_PLH!A1:L' + (plhWeeklyRows.length + 10), values: plhWeeklyRows },
         { range: 'WorkOrder_Pohon!A1:AI' + (workOrderRows.length + 15), values: workOrderRows },
         { range: 'TaskLogs_Pohon!A1:U' + (treeLogRows.length + 15), values: treeLogRows },
+        ...(adhocRows.length > 1
+          ? [{ range: 'PekerjaanTambahan_PLH!A1:M' + (adhocRows.length + 10), values: adhocRows }]
+          : []),
         { range: 'DinasRequests!A1:K' + (dinasRows.length + 10), values: dinasRows },
         { range: 'PeerInspections!A1:N' + (peerRows.length + 10), values: peerRows },
       ];
@@ -2482,6 +2672,7 @@ export const GoogleSheetsService = {
               const rPeer = resJson.data.peerInspections;
               const rWorkOrders = resJson.data.workOrderPohon;
               const rTreeLogs = resJson.data.taskLogs_pohon;
+              const rAdhocPlh = resJson.data.adhocTasks_plh;
 
           if (rUsers && rUsers.length > 0) {
             const isRole = (val: string) => ['admin', 'kordinator', 'user', 'staff', 'operator', 'supervisor'].includes(val);
@@ -2816,7 +3007,36 @@ export const GoogleSheetsService = {
               return dateB.localeCompare(dateA);
             });
 
-            StorageService.mergeTaskLogs(parsedLogs);
+            const mergedLogsAfterPull = StorageService.mergeTaskLogs(parsedLogs);
+            StorageService.syncAdhocFromTaskLogs(mergedLogsAfterPull);
+          }
+
+          if (rAdhocPlh !== undefined && Array.isArray(rAdhocPlh)) {
+            const parsedAdhoc: AdhocDailyTask[] = rAdhocPlh
+              .filter((row: any[]) => row && row.length > 0 && row[0] && String(row[0]).toUpperCase() !== 'ID')
+              .map((row: any[], i: number) => {
+                const rawPhoto = row[9] ? String(row[9]).trim() : '';
+                const isHttp = rawPhoto.startsWith('http://') || rawPhoto.startsWith('https://');
+                return {
+                  id: String(row[0] || `adhoc-sheet-${i}`),
+                  date: normalizeDateString(row[1]) || normalizeDateString(row[12]) || getJakartaDateString(),
+                  userId: String(row[2] || ''),
+                  userName: String(row[3] || ''),
+                  division: (String(row[4] || 'PLH').toUpperCase() === 'OB' ? 'OB' : 'PLH') as any,
+                  area: String(row[5] || 'Area Lingkungan'),
+                  title: String(row[6] || 'Pekerjaan Tambahan PLH'),
+                  notes: String(row[7] || ''),
+                  estimatedMinutes: Number(row[8]) || 30,
+                  photoUrl: rawPhoto || undefined,
+                  drivePhotoUrl: isHttp ? rawPhoto : undefined,
+                  status: (String(row[10] || '').toLowerCase().includes('sedang') ? 'Sedang Dikerjakan' : 'Selesai') as any,
+                  completedAt: row[11] ? String(row[11]) : undefined,
+                  createdAt: row[12] ? String(row[12]) : now,
+                };
+              });
+            if (parsedAdhoc.length > 0) {
+              StorageService.mergeAdhocDailyTasks(parsedAdhoc);
+            }
           }
 
           if (rJobs !== undefined) {
@@ -3130,6 +3350,7 @@ export const GoogleSheetsService = {
         'WeeklyScores_PLH!A2:L',  // 10
         'WorkOrder_Pohon!A2:AI',  // 11
         'TaskLogs_Pohon!A2:U',    // 12
+        'PekerjaanTambahan_PLH!A2:M', // 13
       ];
       const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
 
@@ -3457,7 +3678,37 @@ export const GoogleSheetsService = {
           return dateB.localeCompare(dateA);
         });
 
-        StorageService.mergeTaskLogs(parsedLogs);
+        const mergedRestLogs = StorageService.mergeTaskLogs(parsedLogs);
+        StorageService.syncAdhocFromTaskLogs(mergedRestLogs);
+      }
+
+      // 2b. Parse PekerjaanTambahan_PLH if present
+      if (valueRanges[13]?.values?.length > 0) {
+        const parsedAdhoc: AdhocDailyTask[] = valueRanges[13].values
+          .filter((row: any[]) => row && row.length > 0 && row[0] && String(row[0]).toUpperCase() !== 'ID')
+          .map((row: any[], i: number) => {
+            const rawPhoto = row[9] ? String(row[9]).trim() : '';
+            const isHttp = rawPhoto.startsWith('http://') || rawPhoto.startsWith('https://');
+            return {
+              id: String(row[0] || `adhoc-sheet-${i}`),
+              date: normalizeDateString(row[1]) || normalizeDateString(row[12]) || getJakartaDateString(),
+              userId: String(row[2] || ''),
+              userName: String(row[3] || ''),
+              division: (String(row[4] || 'PLH').toUpperCase() === 'OB' ? 'OB' : 'PLH') as any,
+              area: String(row[5] || 'Area Lingkungan'),
+              title: String(row[6] || 'Pekerjaan Tambahan PLH'),
+              notes: String(row[7] || ''),
+              estimatedMinutes: Number(row[8]) || 30,
+              photoUrl: rawPhoto || undefined,
+              drivePhotoUrl: isHttp ? rawPhoto : undefined,
+              status: (String(row[10] || '').toLowerCase().includes('sedang') ? 'Sedang Dikerjakan' : 'Selesai') as any,
+              completedAt: row[11] ? String(row[11]) : undefined,
+              createdAt: row[12] ? String(row[12]) : now,
+            };
+          });
+        if (parsedAdhoc.length > 0) {
+          StorageService.mergeAdhocDailyTasks(parsedAdhoc);
+        }
       }
 
       // 3. Parse JobBareng if present (Combine JobBareng and JobBareng_PLH)

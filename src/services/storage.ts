@@ -73,6 +73,12 @@ export const notifyTreeUpdated = () => {
   }
 };
 
+export const notifyAdhocUpdated = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('lazuardi-adhoc-updated'));
+  }
+};
+
 const STORAGE_KEYS = {
   USERS: 'lz_fm_users',
   MASTER_TASKS: 'lz_fm_master_tasks',
@@ -2518,17 +2524,13 @@ export const StorageService = {
   },
   saveAdhocDailyTasks: (tasks: AdhocDailyTask[]): void => {
     setStoredItem(STORAGE_KEYS.ADHOC_DAILY_TASKS, tasks);
+    notifyAdhocUpdated();
   },
-  addAdhocDailyTask: (task: AdhocDailyTask): TaskLog => {
-    const list = StorageService.getAdhocDailyTasks();
-    list.unshift(task);
-    StorageService.saveAdhocDailyTasks(list);
-
-    // Otomatis masukkan log ke TaskLogs (sync ke TaskLogs_PLH di Google Sheet)
+  buildTaskLogFromAdhoc: (task: AdhocDailyTask): TaskLog => {
     const logId = `tl-adhoc-${task.id}`;
-    const taskLog: TaskLog = {
+    return {
       id: logId,
-      timestamp: task.createdAt || new Date().toISOString(),
+      timestamp: task.completedAt || task.createdAt || new Date().toISOString(),
       date: task.date,
       userId: task.userId,
       userName: task.userName,
@@ -2536,22 +2538,183 @@ export const StorageService = {
       division: task.division || 'PLH',
       unit: 'Semua Unit',
       taskId: task.id,
-      taskTitle: `[Tugas Tambahan PLH] ${task.title} (${task.area})`,
+      taskTitle: `[Tugas Tambahan PLH] ${task.title}${task.area ? ` (${task.area})` : ''}`,
       category: 'Insidental',
       isIncidental: true,
       timingType: 'anytime',
       status: task.status === 'Selesai' ? 'Selesai' : 'Pending',
       isLate: false,
-      photoUrl: task.photoUrl,
+      photoUrl: task.drivePhotoUrl || task.photoUrl,
       notes: task.notes,
       area: task.area,
     };
+  },
+  addAdhocDailyTask: (task: AdhocDailyTask): TaskLog => {
+    const list = StorageService.getAdhocDailyTasks();
+    list.unshift(task);
+    StorageService.saveAdhocDailyTasks(list);
+
+    // Otomatis masukkan log ke TaskLogs (sync ke TaskLogs_PLH di Google Sheet)
+    const taskLog = StorageService.buildTaskLogFromAdhoc(task);
     const logs = StorageService.getTaskLogs();
-    if (!logs.some((l) => l.id === logId)) {
+    if (!logs.some((l) => l.id === taskLog.id)) {
       logs.unshift(taskLog);
       StorageService.saveTaskLogs(logs);
     }
     return taskLog;
+  },
+  updateAdhocDailyTask: (task: AdhocDailyTask): TaskLog => {
+    const list = StorageService.getAdhocDailyTasks();
+    const idx = list.findIndex((t) => t.id === task.id);
+    if (idx !== -1) {
+      list[idx] = { ...list[idx], ...task };
+    } else {
+      list.unshift(task);
+    }
+    StorageService.saveAdhocDailyTasks(list);
+
+    const taskLog = StorageService.buildTaskLogFromAdhoc(task);
+    StorageService.updateTaskLog(taskLog);
+    return taskLog;
+  },
+  mergeAdhocDailyTasks: (remoteTasks: AdhocDailyTask[]): AdhocDailyTask[] => {
+    const localTasks = StorageService.getAdhocDailyTasks();
+    const map = new Map<string, AdhocDailyTask>();
+
+    const pickBestPhoto = (a?: string, b?: string): { photoUrl?: string; drivePhotoUrl?: string } => {
+      const candidates = [a, b].filter((v): v is string => Boolean(v && v.trim()));
+      const drive = candidates.find((v) => v.startsWith('http://') || v.startsWith('https://'));
+      const base64 = candidates.find((v) => v.startsWith('data:'));
+      return {
+        photoUrl: drive || base64 || candidates[0],
+        drivePhotoUrl: drive,
+      };
+    };
+
+    remoteTasks.forEach((rt) => {
+      if (rt && rt.id) {
+        const photoInfo = pickBestPhoto(rt.drivePhotoUrl, rt.photoUrl);
+        map.set(rt.id, {
+          ...rt,
+          date: normalizeDateString(rt.date) || normalizeDateString(rt.createdAt) || getJakartaDateString(),
+          photoUrl: photoInfo.photoUrl,
+          drivePhotoUrl: photoInfo.drivePhotoUrl,
+        });
+      }
+    });
+
+    localTasks.forEach((lt) => {
+      if (!lt || !lt.id) return;
+      const existing = map.get(lt.id);
+      if (!existing) {
+        map.set(lt.id, lt);
+      } else {
+        const photoInfo = pickBestPhoto(
+          lt.drivePhotoUrl || lt.photoUrl,
+          existing.drivePhotoUrl || existing.photoUrl
+        );
+        const finalStatus =
+          lt.status === 'Selesai' || existing.status === 'Selesai'
+            ? 'Selesai'
+            : existing.status || lt.status;
+        map.set(lt.id, {
+          ...existing,
+          ...lt,
+          status: finalStatus,
+          completedAt: lt.completedAt || existing.completedAt,
+          notes: lt.notes || existing.notes,
+          photoUrl: photoInfo.photoUrl,
+          drivePhotoUrl: photoInfo.drivePhotoUrl,
+        });
+      }
+    });
+
+    const today = getJakartaDateString();
+    const merged = Array.from(map.values())
+      .map((t) => {
+        // Keep base64 lightweight on past days when drive URL exists
+        if (!isSameDay(t.date, today) && t.photoUrl?.startsWith('data:') && t.drivePhotoUrl) {
+          return { ...t, photoUrl: t.drivePhotoUrl };
+        }
+        return t;
+      })
+      .sort((a, b) => {
+        const da = normalizeDateString(a.date) || '';
+        const db = normalizeDateString(b.date) || '';
+        if (db !== da) return db.localeCompare(da);
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+
+    StorageService.saveAdhocDailyTasks(merged);
+
+    // Ensure mirrored TaskLog entries exist for any remote/local adhoc tasks
+    const currentLogs = StorageService.getTaskLogs();
+    const logIds = new Set(currentLogs.map((l) => l.id));
+    let logsAdded = false;
+    for (const t of merged) {
+      const mirrored = StorageService.buildTaskLogFromAdhoc(t);
+      if (!logIds.has(mirrored.id)) {
+        currentLogs.unshift(mirrored);
+        logIds.add(mirrored.id);
+        logsAdded = true;
+      }
+    }
+    if (logsAdded) {
+      StorageService.saveTaskLogs(currentLogs);
+    }
+
+    return merged;
+  },
+  syncAdhocFromTaskLogs: (logs: TaskLog[]): AdhocDailyTask[] => {
+    const adhocLogs = (logs || []).filter((l) => {
+      if (!l || !l.id) return false;
+      const idLower = l.id.toLowerCase();
+      const titleLower = (l.taskTitle || '').toLowerCase();
+      return (
+        idLower.startsWith('tl-adhoc-') ||
+        (l.division === 'PLH' && (titleLower.includes('[tugas tambahan plh]') || titleLower.includes('tugas tambahan')))
+      );
+    });
+    if (adhocLogs.length === 0) return StorageService.getAdhocDailyTasks();
+
+    const reconstructed: AdhocDailyTask[] = adhocLogs.map((l) => {
+      const adhocId = l.taskId && l.taskId.startsWith('adhoc-')
+        ? l.taskId
+        : l.id.startsWith('tl-adhoc-')
+        ? l.id.slice('tl-adhoc-'.length)
+        : l.id;
+
+      let cleanTitle = (l.taskTitle || 'Pekerjaan Tambahan PLH')
+        .replace(/^\[[^\]]+\]\s*/, '')
+        .replace(/^\[Tugas Tambahan PLH\]\s*/i, '')
+        .trim();
+      let area = l.area || 'Area Lingkungan';
+      const areaMatch = cleanTitle.match(/\(([^)]+)\)\s*$/);
+      if (areaMatch) {
+        area = areaMatch[1].trim() || area;
+        cleanTitle = cleanTitle.slice(0, areaMatch.index).trim() || cleanTitle;
+      }
+
+      const isHttpPhoto = Boolean(l.photoUrl && (l.photoUrl.startsWith('http://') || l.photoUrl.startsWith('https://')));
+      return {
+        id: adhocId,
+        date: normalizeDateString(l.date) || normalizeDateString(l.timestamp) || getJakartaDateString(),
+        userId: l.userId,
+        userName: l.userName,
+        division: 'PLH',
+        area,
+        title: cleanTitle,
+        notes: l.notes || '',
+        estimatedMinutes: 30,
+        photoUrl: l.photoUrl,
+        drivePhotoUrl: isHttpPhoto ? l.photoUrl : undefined,
+        status: l.status === 'Selesai' || l.status === 'Terlambat' ? 'Selesai' : 'Sedang Dikerjakan',
+        completedAt: l.status === 'Selesai' ? l.timestamp : undefined,
+        createdAt: l.timestamp || new Date().toISOString(),
+      };
+    });
+
+    return StorageService.mergeAdhocDailyTasks(reconstructed);
   },
 
   // Record a new inspection in tree history
