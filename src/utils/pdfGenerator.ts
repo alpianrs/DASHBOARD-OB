@@ -53,6 +53,40 @@ export const sanitizePlhStaffName = (name?: string, area?: string): string => {
 };
 
 /**
+ * Helper terpadu untuk mengecek apakah pohon sedang dalam status butuh/proses penanganan
+ */
+export const isTreeUnderTreatment = (
+  order: Partial<Pick<TreeWorkOrder, 'status' | 'treatmentStatus' | 'checkStatusToday'>>
+): boolean => {
+  return (
+    (order.status === 'Perlu Penanganan' ||
+      order.status === 'Sedang Dikerjakan' ||
+      order.status === 'Dijadwalkan' ||
+      order.treatmentStatus === 'Belum Ditangani' ||
+      order.treatmentStatus === 'Sedang Ditangani' ||
+      order.checkStatusToday === 'Perlu Penanganan') &&
+    order.status !== 'Selesai' &&
+    order.treatmentStatus !== 'Sudah Ditangani'
+  );
+};
+
+/**
+ * Label resmi status penanganan pohon: selalu mencantumkan Vendor atau Tim PLH (tanpa "Belum Dikerjakan")
+ */
+export const getTreeHandlingStatusLabel = (
+  order: Partial<Pick<TreeWorkOrder, 'handlerType' | 'vendorName' | 'isLargeTreatment' | 'status' | 'treatmentStatus'>>
+): string => {
+  const isVendor = order.handlerType === 'Vendor Luar' || order.isLargeTreatment === true;
+  const isHandling = order.treatmentStatus === 'Sedang Ditangani' || order.status === 'Sedang Dikerjakan';
+  const target = isVendor
+    ? order.vendorName?.trim()
+      ? `Vendor (${order.vendorName.trim()})`
+      : 'Vendor'
+    : 'Tim PLH';
+  return isHandling ? `Sedang Ditangani oleh ${target}` : `Perlu Penanganan oleh ${target}`;
+};
+
+/**
  * Utility Generator PDF & Printable Work Order resmi Lazuardi GCS Facility Management
  * Mendukung format cetak resmi (A4, Kop Surat Yayasan, Foto Before-After, QR Code Stamp, Tanda Tangan)
  */
@@ -287,7 +321,7 @@ export const generateTreeWorkOrderPdf = (order: TreeWorkOrder): string => {
           </div>
           <div class="meta-item">
             <span class="meta-label">Status Penanganan:</span>
-            <span class="badge badge-completed">${order.status}</span>
+            <span class="badge ${isTreeUnderTreatment(order) ? 'badge-medium' : 'badge-completed'}">${isTreeUnderTreatment(order) ? getTreeHandlingStatusLabel(order) : order.status}</span>
           </div>
         </div>
       </div>
@@ -475,7 +509,9 @@ export const generateTreeHistoryReportPdf = (order: TreeWorkOrder): string => {
   const lastDate = order.lastCheckedDate || order.date;
   let weeklyStatusText = 'Belum pernah dicek';
   let isCeklisAman = false;
-  if (lastDate) {
+  if (isTreeUnderTreatment(order)) {
+    weeklyStatusText = `🚨 ${getTreeHandlingStatusLabel(order).toUpperCase()}`;
+  } else if (lastDate) {
     const currentMonday = getMondayOfWeek();
     const isThisWeek = lastDate >= currentMonday;
     const isAman =
@@ -488,8 +524,6 @@ export const generateTreeHistoryReportPdf = (order: TreeWorkOrder): string => {
     if (isThisWeek && isAman) {
       isCeklisAman = true;
       weeklyStatusText = `✅ SUDAH CEKLIS AMAN (Minggu Ini - Reset Tiap Senin)`;
-    } else if (order.checkStatusToday === 'Perlu Penanganan' || (order.treatmentStatus === 'Belum Ditangani' && order.status === 'Perlu Penanganan')) {
-      weeklyStatusText = `🚨 PERLU PENANGANAN (Ditemukan Masalah)`;
     } else {
       weeklyStatusText = `⚠️ WAJIB PENGECEKAN MINGGU INI (Reset Tiap Senin)`;
     }
@@ -776,11 +810,18 @@ export function getTreePeriodicStatusStages(
       (h) => h.checkStatus === 'Perlu Penanganan' || (h.condition && h.condition !== 'Normal / Sehat')
     );
     const beforeDate = beforeLog?.date || order.date;
+    const handlerText = getTreeHandlingStatusLabel({
+      handlerType: beforeLog?.handlerType || order.handlerType,
+      vendorName: beforeLog?.vendorName || order.vendorName,
+      isLargeTreatment: beforeLog?.isLargeTreatment ?? order.isLargeTreatment,
+      status: order.status,
+      treatmentStatus: order.treatmentStatus,
+    });
     stages.push({
       periodLabel: '1. Before Penanganan',
       dateText: formatJakartaDisplayDate(beforeDate),
       category: 'before',
-      badgeLabel: '⚠️ Perlu Penanganan',
+      badgeLabel: `⚠️ ${handlerText}`,
       badgeBg: '#fff7ed',
       badgeBorder: '#fb923c',
       badgeText: '#c2410c',
@@ -900,7 +941,10 @@ export const generateTreeAreaReportPdf = (
     : null;
 
   // Filter pohon berdasarkan multi-staff jika ada
-  let baseOrders = orders;
+  // Khusus laporan mingguan: pohon yang perlu penanganan tidak dimasukkan ke laporan mingguan
+  let baseOrders = filterOptions?.periodType === 'weekly'
+    ? orders.filter((o) => !isTreeUnderTreatment(o))
+    : orders;
   if (selectedStaffNames && selectedStaffNames.length > 0) {
     const staffLowerList = selectedStaffNames.map((s) => s.toLowerCase());
     baseOrders = baseOrders.filter((o) => {
@@ -1129,13 +1173,13 @@ export const generateTreeAreaReportPdf = (
                           <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid ${rec.checkStatus === 'Sudah Dicek Aman' || rec.checkStatus === 'Sudah Ditangani' ? '#047857' : '#dc2626'}; border-radius: 4px; padding: 4px 6px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; font-size: 8.5px;">
                               <span style="font-weight: 800; color: #0f172a;">${formatJakartaDisplayDate(normalizeDateString(rec.date || rec.timestamp) || rec.date)} ${rec.time ? `• ${rec.time}` : ''}</span>
-                              <span class="badge ${rec.checkStatus === 'Sudah Dicek Aman' ? 'badge-low' : rec.checkStatus === 'Sudah Ditangani' ? 'badge-completed' : 'badge-urgent'}" style="font-size: 7.5px; padding: 1px 5px;">
-                                ${rec.checkStatus === 'Sudah Dicek Aman' ? '🌿 Aman & Terawat' : rec.checkStatus}
+                              <span class="badge ${rec.checkStatus === 'Sudah Dicek Aman' ? 'badge-low' : rec.checkStatus === 'Sudah Ditangani' ? 'badge-completed' : 'badge-medium'}" style="font-size: 7.5px; padding: 1px 5px;">
+                                ${rec.checkStatus === 'Sudah Dicek Aman' ? '🌿 Aman & Terawat' : rec.checkStatus === 'Perlu Penanganan' ? `⚠️ ${getTreeHandlingStatusLabel({ handlerType: rec.handlerType || o.handlerType, vendorName: rec.vendorName || o.vendorName, isLargeTreatment: rec.isLargeTreatment ?? o.isLargeTreatment })}` : rec.checkStatus}
                               </span>
                             </div>
                             <div style="font-size: 8px; color: #475569; margin-top: 2px;">
                               <strong>Pemeriksa:</strong> ${sanitizePlhStaffName(rec.inspectorName, o.area)}
-                              ${rec.handlerType ? ` • <strong>Pelaksana:</strong> <span style="font-weight: 700; color: ${rec.handlerType === 'Vendor Luar' ? '#c2410c' : '#047857'};">${rec.handlerType}</span>` : ''}
+                              ${rec.handlerType || o.handlerType ? ` • <strong>Pelaksana:</strong> <span style="font-weight: 700; color: ${(rec.handlerType || o.handlerType) === 'Vendor Luar' ? '#c2410c' : '#047857'};">${(rec.handlerType || o.handlerType) === 'Vendor Luar' ? (rec.vendorName || o.vendorName ? `Vendor (${rec.vendorName || o.vendorName})` : 'Vendor Luar') : 'Tim PLH'}</span>` : ''}
                             </div>
                             ${rec.notes ? `<div style="font-size: 8px; color: #334155; font-style: italic; margin-top: 2px;">"${rec.notes}"</div>` : ''}
                             ${rec.treatmentReport ? `<div style="font-size: 8px; color: #065f46; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 3px; padding: 2px 4px; margin-top: 2px; font-weight: 700;">🛠️ Hasil: ${rec.treatmentReport} ${rec.handledByName ? `(Oleh: ${sanitizePlhStaffName(rec.handledByName, o.area)})` : ''}</div>` : ''}
@@ -1381,6 +1425,7 @@ export interface WorkOrderSummaryPdfOptions {
   staffName?: string;
   staffNames?: string[];
   adhocTasks?: AdhocDailyTask[];
+  treeWorkOrders?: TreeWorkOrder[];
   title?: string;
 }
 
@@ -1429,6 +1474,7 @@ interface WorkOrderReportItem {
   kordinatorScore?: number;
   kordinatorNotes?: string;
   isDone: boolean;
+  isTreeHandling?: boolean;
 }
 
 function buildWorkOrderReportData(
@@ -1579,6 +1625,52 @@ function buildWorkOrderReportData(
 
   const items: WorkOrderReportItem[] = [];
   const processedLogIds = new Set<string>();
+
+  const treeOrdersList = options?.treeWorkOrders || StorageService.getTreeWorkOrders();
+  const treeById = new Map<string, TreeWorkOrder>();
+  const treeByName = new Map<string, TreeWorkOrder>();
+  treeOrdersList.forEach((tr) => {
+    if (tr.id) treeById.set(tr.id, tr);
+    if (tr.treeName) treeByName.set(tr.treeName.trim().toLowerCase(), tr);
+  });
+
+  const isTreeInspectionLog = (l: TaskLog): boolean => {
+    const idLow = (l.id || '').toLowerCase();
+    const tidLow = (l.taskId || '').toLowerCase();
+    const titleLow = (l.taskTitle || '').toLowerCase();
+    return (
+      idLow.startsWith('tl-tree-') ||
+      tidLow.startsWith('two-') ||
+      titleLow.includes('inspeksi ceklis:')
+    );
+  };
+
+  const resolveTreeHandlingForLog = (l: TaskLog): { isHandling: boolean; statusLabel: string } => {
+    if (!isTreeInspectionLog(l)) return { isHandling: false, statusLabel: '' };
+    const rawStatus = (l.status || '').trim();
+    const isLogPending = rawStatus !== 'Selesai' && rawStatus !== 'Dinas Luar';
+    let tree = l.taskId ? treeById.get(l.taskId) : undefined;
+    if (!tree && l.taskTitle) {
+      const cleanedTitle = l.taskTitle
+        .replace(/^inspeksi ceklis:\s*/i, '')
+        .replace(/\s*\([^)]+\)\s*$/, '')
+        .trim()
+        .toLowerCase();
+      tree = treeByName.get(cleanedTitle);
+    }
+    if (!isLogPending && (!tree || !isTreeUnderTreatment(tree))) {
+      return { isHandling: false, statusLabel: '' };
+    }
+    if (tree && isTreeUnderTreatment(tree)) {
+      return { isHandling: true, statusLabel: getTreeHandlingStatusLabel(tree) };
+    }
+    const combinedText = `${l.notes || ''} ${l.taskTitle || ''}`.toLowerCase();
+    const isVendor = combinedText.includes('vendor');
+    return {
+      isHandling: true,
+      statusLabel: isVendor ? 'Perlu Penanganan oleh Vendor' : 'Perlu Penanganan oleh Tim PLH',
+    };
+  };
 
   const isUserLogMatch = (l: TaskLog, user: User): boolean => {
     return (
@@ -1921,6 +2013,37 @@ function buildWorkOrderReportData(
         processedLogIds.add(l.id);
         const rawStatus = (l.status || '').trim();
         const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+        const treeHandling = resolveTreeHandlingForLog(l);
+        // Khusus pohon yang harus ditangani: jangan masukkan ke laporan mingguan & jangan tampilkan "Tidak Dikerjakan"
+        if (treeHandling.isHandling) {
+          if (options?.periodType === 'weekly') {
+            return;
+          }
+          items.push({
+            id: l.id,
+            date: d,
+            timestamp: l.timestamp,
+            timingType: l.timingType || 'anytime',
+            division: user.division || l.division || 'PLH',
+            unit: l.unit || user.unit || 'Semua Unit',
+            area: l.area,
+            taskTitle: l.taskTitle,
+            category: 'Penanganan Pohon PLH',
+            userName: user.name,
+            userRole: user.role,
+            status: treeHandling.statusLabel,
+            isLate: false,
+            lateReason: '',
+            photoUrl: l.photoUrl,
+            notes: l.notes || treeHandling.statusLabel,
+            kordinatorScore: l.kordinatorScore,
+            kordinatorNotes: l.kordinatorNotes,
+            isDone: false,
+            isTreeHandling: true,
+          });
+          return;
+        }
+
         const bucket = getCategoryBucketFromFields(l.category, l.taskId);
         // Jangan tampilkan log kosong "Tidak Dikerjakan" milik tugas Mingguan/Bulanan pada hari biasa
         if (!isDone && (bucket === 'weekly' || bucket === 'monthly')) {
@@ -1962,6 +2085,36 @@ function buildWorkOrderReportData(
     processedLogIds.add(l.id);
     const rawStatus = (l.status || '').trim();
     const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+    const treeHandling = resolveTreeHandlingForLog(l);
+    if (treeHandling.isHandling) {
+      if (options?.periodType === 'weekly') {
+        return;
+      }
+      items.push({
+        id: l.id,
+        date: logDate,
+        timestamp: l.timestamp,
+        timingType: l.timingType || 'anytime',
+        division: l.division || 'PLH',
+        unit: l.unit || 'Semua Unit',
+        area: l.area,
+        taskTitle: l.taskTitle,
+        category: 'Penanganan Pohon PLH',
+        userName: l.userName,
+        userRole: l.userRole,
+        status: treeHandling.statusLabel,
+        isLate: false,
+        lateReason: '',
+        photoUrl: l.photoUrl,
+        notes: l.notes || treeHandling.statusLabel,
+        kordinatorScore: l.kordinatorScore,
+        kordinatorNotes: l.kordinatorNotes,
+        isDone: false,
+        isTreeHandling: true,
+      });
+      return;
+    }
+
     const bucket = getCategoryBucketFromFields(l.category, l.taskId);
     if (!isDone && (bucket === 'weekly' || bucket === 'monthly')) {
       return;
@@ -1999,6 +2152,36 @@ function buildWorkOrderReportData(
       if (logDate < startD || logDate > endD) return;
       const rawStatus = (l.status || '').trim();
       const isDone = rawStatus === 'Selesai' || rawStatus === 'Dinas Luar';
+      const treeHandling = resolveTreeHandlingForLog(l);
+      if (treeHandling.isHandling) {
+        if (options?.periodType === 'weekly') {
+          return;
+        }
+        items.push({
+          id: l.id,
+          date: logDate,
+          timestamp: l.timestamp,
+          timingType: l.timingType || 'anytime',
+          division: l.division || 'PLH',
+          unit: l.unit || 'Semua Unit',
+          area: l.area,
+          taskTitle: l.taskTitle,
+          category: 'Penanganan Pohon PLH',
+          userName: l.userName,
+          userRole: l.userRole,
+          status: treeHandling.statusLabel,
+          isLate: false,
+          lateReason: '',
+          photoUrl: l.photoUrl,
+          notes: l.notes || treeHandling.statusLabel,
+          kordinatorScore: l.kordinatorScore,
+          kordinatorNotes: l.kordinatorNotes,
+          isDone: false,
+          isTreeHandling: true,
+        });
+        return;
+      }
+
       const bucket = getCategoryBucketFromFields(l.category, l.taskId);
       if (!isDone && (bucket === 'weekly' || bucket === 'monthly')) {
         return;
@@ -2039,7 +2222,7 @@ function buildWorkOrderReportData(
   let displayedItems = scopedItems;
   if (statusFilter) {
     if (statusFilter === 'Tidak Dikerjakan') {
-      displayedItems = scopedItems.filter((i) => i.status === 'Tidak Dikerjakan');
+      displayedItems = scopedItems.filter((i) => i.status === 'Tidak Dikerjakan' && !i.isTreeHandling);
     } else if (statusFilter === 'Terlambat') {
       displayedItems = scopedItems.filter((i) => i.isLate || i.status === 'Terlambat');
     } else if (statusFilter === 'Terlambat_SudahLapor') {
@@ -2062,9 +2245,10 @@ function buildWorkOrderReportData(
     return a.userName.localeCompare(b.userName);
   });
 
-  const totalAssigned = scopedItems.length;
-  const finishedTasks = scopedItems.filter((i) => i.isDone).length;
-  const notDoneTasks = scopedItems.filter((i) => !i.isDone).length;
+  const nonHandlingItems = scopedItems.filter((i) => !i.isTreeHandling);
+  const totalAssigned = nonHandlingItems.length;
+  const finishedTasks = nonHandlingItems.filter((i) => i.isDone).length;
+  const notDoneTasks = nonHandlingItems.filter((i) => !i.isDone).length;
   const lateTasks = scopedItems.filter((i) => i.isLate).length;
   const percentDone = totalAssigned > 0 ? Math.round((finishedTasks / totalAssigned) * 100) : 0;
   const percentNotDone = totalAssigned > 0 ? 100 - percentDone : 0;
@@ -2124,7 +2308,7 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
           : displayedItems
               .map(
                 (item, idx) => `
-        <tr style="${!item.isDone ? 'background-color: #fffbfb;' : ''}">
+        <tr style="${item.isTreeHandling ? 'background-color: #fffbeb;' : !item.isDone ? 'background-color: #fffbfb;' : ''}">
           <td style="text-align: center; font-weight: 700; vertical-align: top;">${idx + 1}</td>
           <td style="vertical-align: top;">
             <div style="font-weight: 800; color: #0f172a; font-size: 9.5px;">${formatJakartaDisplayDate(item.date)}</div>
@@ -2155,8 +2339,8 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
                   }</div>`
             }
             <div style="margin-top: 3px;">
-              <span class="badge ${item.timingType === 'pre_readiness' ? 'badge-urgent' : item.timingType === 'clock_out' ? 'badge-completed' : 'badge-low'}" style="font-size: 7.5px;">
-                ${item.timingType === 'pre_readiness' ? 'Pre-Readiness (Pagi)' : item.timingType === 'clock_out' ? 'Clock-Out (Sore)' : 'Standar Rutin'}
+              <span class="badge ${item.isTreeHandling ? 'badge-vendor' : item.timingType === 'pre_readiness' ? 'badge-urgent' : item.timingType === 'clock_out' ? 'badge-completed' : 'badge-low'}" style="font-size: 7.5px;">
+                ${item.isTreeHandling ? 'Penanganan Pohon' : item.timingType === 'pre_readiness' ? 'Pre-Readiness (Pagi)' : item.timingType === 'clock_out' ? 'Clock-Out (Sore)' : 'Standar Rutin'}
               </span>
             </div>
           </td>
@@ -2170,7 +2354,7 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
             ${item.area ? `<div style="font-size: 8px; color: #047857; font-weight: 600;">${escapeHtml(item.area)}</div>` : ''}
           </td>
           <td style="vertical-align: top;">
-            <div style="font-weight: 800; color: ${item.isDone ? '#0f172a' : '#b91c1c'}; font-size: 10px;">${escapeHtml(item.taskTitle)}</div>
+            <div style="font-weight: 800; color: ${item.isDone ? '#0f172a' : item.isTreeHandling ? '#92400e' : '#b91c1c'}; font-size: 10px;">${escapeHtml(item.taskTitle)}</div>
             <div style="font-size: 8px; color: #64748b; margin-top: 2px;">
               Kategori: <strong>${escapeHtml(item.category)}</strong>
             </div>
@@ -2182,7 +2366,9 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
           <td style="vertical-align: top;">
             <div>
               <span class="badge ${
-                item.status === 'Tidak Dikerjakan'
+                item.isTreeHandling
+                  ? 'badge-vendor'
+                  : item.status === 'Tidak Dikerjakan'
                   ? 'badge-urgent'
                   : item.status === 'Selesai' && !item.isLate
                   ? 'badge-low'
@@ -2191,8 +2377,22 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
                   : item.status === 'Dinas Luar'
                   ? 'badge-medium'
                   : 'badge-completed'
-              }" style="font-size: 8px; ${item.status === 'Tidak Dikerjakan' ? 'background-color: #fee2e2; color: #991b1b; border: 1px solid #f87171; font-weight: 800;' : ''}">
-                ${item.status === 'Tidak Dikerjakan' ? '❌ Tidak Dikerjakan' : item.isLate ? 'Selesai (Terlambat)' : escapeHtml(item.status)}
+              }" style="font-size: 8px; ${
+                item.isTreeHandling
+                  ? 'background-color: #fef3c7; color: #92400e; border: 1px solid #f59e0b; font-weight: 800;'
+                  : item.status === 'Tidak Dikerjakan'
+                  ? 'background-color: #fee2e2; color: #991b1b; border: 1px solid #f87171; font-weight: 800;'
+                  : ''
+              }">
+                ${
+                  item.isTreeHandling
+                    ? `⚠️ ${escapeHtml(item.status)}`
+                    : item.status === 'Tidak Dikerjakan'
+                    ? '❌ Tidak Dikerjakan'
+                    : item.isLate
+                    ? 'Selesai (Terlambat)'
+                    : escapeHtml(item.status)
+                }
               </span>
             </div>
             ${
@@ -2209,13 +2409,14 @@ const renderWorkOrderTableHtml = (displayedItems: WorkOrderReportItem[]): string
                 <a href="${getGoogleDriveViewLink(item.photoUrl)}" target="_blank" style="font-size: 7.5px; color: #0284c7; text-decoration: underline; display: block; margin-top: 2px; word-break: break-all; font-weight: 700;">🔗 Link Foto Drive</a>
               </div>
             `
-                : `<div style="font-size: 7.5px; color: ${item.isDone ? '#94a3b8' : '#dc2626'}; font-style: italic; margin-top: 3px; font-weight: 600;">${item.isDone ? 'Tanpa foto bukti' : '(Tanpa Foto - Tidak Dikerjakan)'}</div>`
+                : `<div style="font-size: 7.5px; color: ${item.isDone ? '#94a3b8' : item.isTreeHandling ? '#b45309' : '#dc2626'}; font-style: italic; margin-top: 3px; font-weight: 600;">${item.isDone ? 'Tanpa foto bukti' : item.isTreeHandling ? 'Masuk antrean penanganan' : '(Tanpa Foto - Tidak Dikerjakan)'}</div>`
             }
           </td>
           <td style="vertical-align: top; font-size: 8.5px;">
-            ${item.status === 'Tidak Dikerjakan' ? `<div style="color: #dc2626; font-weight: 600; font-style: italic;">${escapeHtml(item.notes)}</div>` : ''}
+            ${item.isTreeHandling ? `<div style="color: #92400e; font-weight: 600; font-style: italic;">${escapeHtml(item.notes || item.status)}</div>` : ''}
+            ${!item.isTreeHandling && item.status === 'Tidak Dikerjakan' ? `<div style="color: #dc2626; font-weight: 600; font-style: italic;">${escapeHtml(item.notes)}</div>` : ''}
             ${item.isLate && item.lateReason ? `<div style="color: #b91c1c; font-style: italic;">"Alasan: ${escapeHtml(item.lateReason)}"</div>` : ''}
-            ${item.notes && item.status !== 'Tidak Dikerjakan' && !item.isLate ? `<div style="color: #334155; font-style: italic;">"${escapeHtml(item.notes)}"</div>` : ''}
+            ${item.notes && !item.isTreeHandling && item.status !== 'Tidak Dikerjakan' && !item.isLate ? `<div style="color: #334155; font-style: italic;">"${escapeHtml(item.notes)}"</div>` : ''}
             ${
               item.kordinatorScore
                 ? `
@@ -2987,9 +3188,11 @@ export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptio
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 
   // 6. Filter Tree Work Orders (PLH)
+  // Khusus laporan mingguan: pohon yang perlu penanganan tidak dimasukkan ke laporan mingguan
   const filteredTrees = (options.treeWorkOrders || [])
     .filter((t) => {
       if (division === 'OB') return false;
+      if (options.periodType === 'weekly' && isTreeUnderTreatment(t)) return false;
       if (unitFilter) {
         const normU = unitFilter.trim().toLowerCase();
         const tArea = (t.area || '').trim().toLowerCase();
@@ -3600,7 +3803,7 @@ export const generateAdminCustomReportPdf = (options: ComprehensiveAdminPdfOptio
                   </td>
                   <td style="vertical-align: top; font-size: 8.5px;">
                     <div style="font-weight: 700;">${escapeHtml(ord.treatmentNeeded)}</div>
-                    <span class="badge ${ord.handlerType === 'Vendor Luar' ? 'badge-vendor' : 'badge-internal'}" style="font-size: 7.5px; margin-top: 2px;">${escapeHtml(ord.handlerType)}</span>
+                    <span class="badge ${ord.handlerType === 'Vendor Luar' ? 'badge-vendor' : 'badge-internal'}" style="font-size: 7.5px; margin-top: 2px;">${escapeHtml(isTreeUnderTreatment(ord) ? getTreeHandlingStatusLabel(ord) : ord.handlerType)}</span>
                   </td>
                   <td style="vertical-align: top; font-size: 8.5px;">
                     <div><strong>Tgl:</strong> ${ord.lastCheckedDate ? formatJakartaDisplayDate(ord.lastCheckedDate) : '-'}</div>

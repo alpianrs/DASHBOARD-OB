@@ -47,7 +47,7 @@ import { JobBarengCard } from './JobBarengCard';
 import { MasjidRollingCard } from './MasjidRollingCard';
 import { TreeWorkOrderView, getTreeWeeklyCheckStatus } from './TreeWorkOrderView';
 import { WorkOrderPdfFilterModal } from './WorkOrderPdfFilterModal';
-import { sanitizePlhStaffName } from '../utils/pdfGenerator';
+import { getTreeHandlingStatusLabel, isTreeUnderTreatment, sanitizePlhStaffName } from '../utils/pdfGenerator';
 import { isAreaOnMasjidDutyThisWeek, getMasjidRollingSchedule, getMondayOfWeek, getSundayOfWeek } from '../utils/masjidRolling';
 import { formatGoogleDriveImageUrl, getGoogleDriveViewLink } from '../utils/driveHelper';
 import { parseInstructionSteps } from '../utils/instructionHelper';
@@ -1592,24 +1592,31 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
 
               {/* Progress Bar Ceklis Mingguan */}
               {userAreaTrees.length > 0 && (() => {
-                const checkedCount = userAreaTrees.filter((t) => getTreeWeeklyCheckStatus(t).isCheckedThisWeek).length;
+                const routineTrees = userAreaTrees.filter((t) => !isTreeUnderTreatment(t));
+                const treatmentTreesCount = userAreaTrees.length - routineTrees.length;
+                const checkedCount = routineTrees.filter((t) => getTreeWeeklyCheckStatus(t).isCheckedThisWeek).length;
                 return (
                   <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 flex items-center justify-between text-xs gap-3 flex-wrap">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                       <span className="text-slate-700 font-semibold text-[11px]">
                         Pengecekan Minggu Ini (Reset Tiap Senin):
                       </span>
+                      {treatmentTreesCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">
+                          +{treatmentTreesCount} Penanganan (Di luar ceklis mingguan)
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-emerald-800 text-[11px]">
-                        {checkedCount} / {userAreaTrees.length} Pohon Selesai Dicek
+                        {checkedCount} / {routineTrees.length} Pohon Rutin Selesai Dicek
                       </span>
                       <div className="w-24 h-2 bg-slate-200 rounded-full overflow-hidden">
                         <div
                           className="h-full bg-emerald-600 rounded-full transition-all"
                           style={{
-                            width: `${(checkedCount / Math.max(1, userAreaTrees.length)) * 100}%`,
+                            width: `${routineTrees.length > 0 ? (checkedCount / routineTrees.length) * 100 : 100}%`,
                           }}
                         />
                       </div>
@@ -1658,7 +1665,7 @@ export const UserTaskView: React.FC<UserTaskViewProps> = ({
 
                           {tree.treatmentNeeded && status.isUnderTreatment && (
                             <div className="text-[11px] font-semibold text-amber-900 bg-amber-100/70 px-2 py-1 rounded-lg border border-amber-200 inline-block">
-                              Tindakan: <strong>{tree.treatmentNeeded}</strong> {tree.handlerType ? `(${tree.handlerType})` : ''}
+                              Tindakan: <strong>{tree.treatmentNeeded}</strong> • {getTreeHandlingStatusLabel(tree)}
                             </div>
                           )}
 

@@ -482,6 +482,7 @@ export const WorkOrderPdfFilterModal: React.FC<WorkOrderPdfFilterModalProps> = (
         staffName: staffNameArg,
         staffNames: staffNamesArg,
         adhocTasks: latestAdhocTasks,
+        treeWorkOrders: StorageService.getTreeWorkOrders(),
         title,
       }
     );

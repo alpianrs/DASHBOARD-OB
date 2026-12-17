@@ -59,6 +59,8 @@ import {
   generateTreeWorkOrderPdf,
   generateTreeAreaReportPdf,
   generateTreeHistoryReportPdf,
+  getTreeHandlingStatusLabel,
+  isTreeUnderTreatment,
   printHtmlAsPdf,
   sanitizePlhStaffName,
 } from '../utils/pdfGenerator';
@@ -93,28 +95,19 @@ export function getTreeWeeklyCheckStatus(order: TreeWorkOrder): {
   const lastDate = order.lastCheckedDate;
 
   // 1. Cek apakah pohon dalam status "Perlu Penanganan" / "Sedang Ditangani"
-  // Sesuai aturan: jika pohon butuh penanganan, di minggu berikutnya fotonya tetap ada
-  // dan TIDAK PERLU DICEK ULANG DARI NOL, melainkan staf tinggal melakukan update tindakan/progres penanganan saja!
-  const isUnderTreatment =
-    (order.status === 'Perlu Penanganan' ||
-     order.status === 'Sedang Dikerjakan' ||
-     order.status === 'Dijadwalkan' ||
-     order.treatmentStatus === 'Belum Ditangani' ||
-     order.treatmentStatus === 'Sedang Ditangani' ||
-     order.checkStatusToday === 'Perlu Penanganan') &&
-    order.status !== 'Selesai' &&
-    order.treatmentStatus !== 'Sudah Ditangani';
+  // Sesuai aturan: jika pohon butuh penanganan, statusnya masuk "Perlu Penanganan oleh Vendor / Tim PLH",
+  // TIDAK muncul sebagai "Belum Dicek / Belum Dikerjakan" dan TIDAK masuk checklist laporan mingguan.
+  const underTreatment = isTreeUnderTreatment(order);
 
-  if (isUnderTreatment) {
+  if (underTreatment) {
     const isHandling = order.treatmentStatus === 'Sedang Ditangani' || order.status === 'Sedang Dikerjakan';
     const isUpdatedThisWeek = Boolean(lastDate && lastDate >= currentMonday);
+    const handlingLabel = getTreeHandlingStatusLabel(order);
     return {
       isCheckedThisWeek: isUpdatedThisWeek,
       isCheckedThisMonth: isUpdatedThisWeek,
       daysSinceLastCheck: 0,
-      statusText: isUpdatedThisWeek
-        ? (isHandling ? 'Sedang Ditangani (Sudah Update Minggu Ini)' : 'Perlu Penanganan (Tercatat Minggu Ini)')
-        : (isHandling ? 'Sedang Ditangani (Wajib Update Minggu Ini)' : 'Perlu Penanganan (Tinggal Update)'),
+      statusText: handlingLabel,
       badgeClass: isHandling
         ? 'bg-amber-100 text-amber-900 border-amber-300'
         : 'bg-rose-100 text-rose-800 border-rose-300',
@@ -788,6 +781,16 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
       StorageService.addTreeInspectionRecord(inspectingOrder.id, newRecord);
 
       // 2. Buat log tugas harian PLH agar tercatat di Work Order Hari Ini & Sheet TaskLogs_PLH
+      const handlerTag = isPerluPenanganan
+        ? `[${getTreeHandlingStatusLabel({
+            handlerType: inspectHandlerType,
+            vendorName: inspectVendorName || inspectingOrder.vendorName,
+            isLargeTreatment: inspectHandlerType === 'Vendor Luar',
+          })}]`
+        : '';
+      const logNotes = isPerluPenanganan
+        ? `${trimmedNotes ? `${trimmedNotes} ` : ''}${handlerTag}`.trim()
+        : trimmedNotes;
       const plhTaskLog: TaskLog = {
         id: `tl-tree-${Date.now()}`,
         timestamp: now.toISOString(),
@@ -803,7 +806,7 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
         userRole: activeUser.role,
         status: isPerluPenanganan ? 'Pending' : 'Selesai',
         isLate: false,
-        notes: trimmedNotes,
+        notes: logNotes,
         photoUrl: inspectDrivePhotoBefore || inspectPhotoBefore || inspectingOrder.drivePhotoBeforeUrl || inspectingOrder.photoBeforeUrl,
         area: treeArea,
       };
@@ -1210,7 +1213,7 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
       // Weekly Filter
       if (weeklyFilter === 'this_week_unchecked') {
         const status = getTreeWeeklyCheckStatus(o);
-        return !status.isCheckedThisWeek;
+        return !status.isCheckedThisWeek && !status.isUnderTreatment;
       }
       if (weeklyFilter === 'this_week_safe') {
         const status = getTreeWeeklyCheckStatus(o);
@@ -1221,10 +1224,10 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
         return status.isUnderTreatment;
       }
       if (weeklyFilter === 'this_week') {
-        return true;
+        return !isTreeUnderTreatment(o);
       }
       if (weeklyFilter === 'last_week') {
-        return Boolean(o.lastCheckedDate && o.lastCheckedDate < currentMon);
+        return !isTreeUnderTreatment(o) && Boolean(o.lastCheckedDate && o.lastCheckedDate < currentMon);
       }
 
       return true;
@@ -1257,15 +1260,20 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
     let lastWeekCount = 0;
     for (const o of orders) {
       const st = getTreeWeeklyCheckStatus(o);
-      if (!st.isCheckedThisWeek) uncheckedCount++;
-      else if (!st.isUnderTreatment) safeCount++;
-      if (st.isUnderTreatment) treatmentCount++;
-      if (o.lastCheckedDate && o.lastCheckedDate < currentMon) lastWeekCount++;
+      if (st.isUnderTreatment) {
+        treatmentCount++;
+      } else {
+        if (!st.isCheckedThisWeek) uncheckedCount++;
+        else safeCount++;
+        if (o.lastCheckedDate && o.lastCheckedDate < currentMon) lastWeekCount++;
+      }
     }
+    const routineTreesCount = Math.max(0, totalTrees - treatmentCount);
     return {
       currentMon,
       weekLabel,
       totalTrees,
+      routineTreesCount,
       uncheckedCount,
       safeCount,
       treatmentCount,
@@ -1278,6 +1286,7 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
     const map: Record<string, {
       orders: TreeWorkOrder[];
       totalTrees: number;
+      routineTotal: number;
       safeCount: number;
       pruningCount: number;
       urgentCount: number;
@@ -1289,24 +1298,27 @@ export const TreeWorkOrderView: React.FC<TreeWorkOrderViewProps> = ({
     for (const area of PLH_AREAS) {
       const areaOrders = orders.filter((o) => o.area === area);
       const totalTrees = areaOrders.length;
+      const routineOrders = areaOrders.filter((o) => !isTreeUnderTreatment(o));
+      const routineTotal = routineOrders.length;
       const safeCount = areaOrders.filter((o) => o.condition === 'Normal / Sehat' || o.status === 'Selesai').length;
       const pruningCount = areaOrders.filter((o) => o.condition === 'Rimbun' && o.status !== 'Selesai').length;
       const urgentCount = areaOrders.filter((o) => o.urgency === 'Tinggi / Bahaya' && o.status !== 'Selesai').length;
       const vendorCount = areaOrders.filter((o) => o.handlerType === 'Vendor Luar' || o.isLargeTreatment).length;
       const totalCost = areaOrders.reduce((sum, o) => sum + (o.vendorCost || 0), 0);
-      const checkedThisWeekCount = areaOrders.filter(
+      const checkedThisWeekCount = routineOrders.filter(
         (o) => getTreeWeeklyCheckStatus(o).isCheckedThisWeek
       ).length;
       map[area] = {
         orders: areaOrders,
         totalTrees,
+        routineTotal,
         safeCount,
         pruningCount,
         urgentCount,
         vendorCount,
         totalCost,
         checkedThisWeekCount,
-        isAllCheckedThisWeek: totalTrees > 0 && checkedThisWeekCount === totalTrees,
+        isAllCheckedThisWeek: routineTotal > 0 && checkedThisWeekCount === routineTotal,
       };
     }
     return map;
@@ -1447,7 +1459,7 @@ function setupTabWorkOrderPohon() {
 
   // Menghitung jumlah pohon yang sesuai kriteria filter modal PDF
   const previewTargetCount = useMemo(() => {
-    let list = orders;
+    let list = pdfPeriodType === 'weekly' ? orders.filter((o) => !isTreeUnderTreatment(o)) : orders;
     if (pdfAreaSelection !== 'Semua') {
       list = list.filter((o) => o.area === pdfAreaSelection);
     }
@@ -1478,7 +1490,7 @@ function setupTabWorkOrderPohon() {
       });
     }
     return list.length;
-  }, [orders, pdfAreaSelection, pdfHandlerSelection, pdfSelectedStaff]);
+  }, [orders, pdfPeriodType, pdfAreaSelection, pdfHandlerSelection, pdfSelectedStaff]);
 
   // Unduh & Cetak PDF Dokumen Resmi dengan Filter Periode (Harian / Mingguan / Bulanan / All) & Multi-Staff PLH
   const handleGenerateFilteredPdf = async () => {
@@ -1725,7 +1737,7 @@ function setupTabWorkOrderPohon() {
 
       {/* PANEL KONTROL SIKLUS MINGGUAN & UNDUH REKAP POHON (RESET TIAP SENIN) */}
       {(() => {
-        const { weekLabel, totalTrees, uncheckedCount, safeCount, treatmentCount, lastWeekCount } = weeklySummaryStats;
+        const { weekLabel, totalTrees, routineTreesCount, uncheckedCount, safeCount, treatmentCount, lastWeekCount } = weeklySummaryStats;
 
         return (
           <div className="bg-white rounded-2xl border border-emerald-200/90 p-4 shadow-xs space-y-3.5">
@@ -1741,16 +1753,16 @@ function setupTabWorkOrderPohon() {
                     <span>Otomatis Reset Setiap Hari Senin Jam 00:00 WIB</span>
                   </span>
                 </div>
-                <div className="flex items-center gap-2 pt-1 text-xs">
+                <div className="flex items-center gap-2 pt-1 text-xs flex-wrap">
                   <span className="font-bold text-slate-800">
                     Progres Pemeriksaan Minggu Ini:
                   </span>
                   <span className="font-extrabold text-emerald-800">
-                    {safeCount} / {totalTrees} Pohon Aman
+                    {safeCount} / {routineTreesCount} Pohon Rutin Aman
                   </span>
                   {treatmentCount > 0 && (
-                    <span className="text-rose-700 font-bold bg-rose-50 px-2 py-0.5 rounded border border-rose-200 text-[11px]">
-                      • {treatmentCount} Butuh Penanganan
+                    <span className="text-amber-800 font-bold bg-amber-50 px-2 py-0.5 rounded border border-amber-200 text-[11px]">
+                      • {treatmentCount} Masuk Penanganan (Vendor / Tim PLH — Di luar laporan mingguan)
                     </span>
                   )}
                 </div>
@@ -2013,6 +2025,7 @@ function setupTabWorkOrderPohon() {
               const summary = areaSummaryMap[area] || {
                 orders: [],
                 totalTrees: 0,
+                routineTotal: 0,
                 safeCount: 0,
                 pruningCount: 0,
                 urgentCount: 0,
@@ -2021,7 +2034,7 @@ function setupTabWorkOrderPohon() {
                 checkedThisWeekCount: 0,
                 isAllCheckedThisWeek: false,
               };
-              const { totalTrees, safeCount, pruningCount, urgentCount, vendorCount, totalCost, checkedThisWeekCount, isAllCheckedThisWeek } = summary;
+              const { totalTrees, routineTotal, safeCount, pruningCount, urgentCount, vendorCount, totalCost, checkedThisWeekCount, isAllCheckedThisWeek } = summary;
               const areaOrders = summary.orders;
 
               const isUserArea = activeUser.assignedArea === area;
@@ -2069,17 +2082,17 @@ function setupTabWorkOrderPohon() {
                             ? 'bg-amber-100 text-amber-900 border border-amber-300' 
                             : 'bg-rose-100 text-rose-800 border border-rose-300'
                         }`}>
-                          {checkedThisWeekCount} / {totalTrees} Aman
+                          {checkedThisWeekCount} / {routineTotal} Aman
                         </span>
                       </div>
                       <div className="w-full bg-emerald-200/60 rounded-full h-1.5 overflow-hidden">
                         <div
                           className="bg-emerald-600 h-1.5 rounded-full transition-all duration-300"
-                          style={{ width: `${totalTrees > 0 ? (checkedThisWeekCount / totalTrees) * 100 : 0}%` }}
+                          style={{ width: `${routineTotal > 0 ? (checkedThisWeekCount / routineTotal) * 100 : 100}%` }}
                         />
                       </div>
                       <div className="text-[10px] text-emerald-800 font-medium">
-                        * Pengecekan di-reset otomatis setiap hari Senin (Siklus Mingguan).
+                        * Pohon dalam penanganan Vendor/PLH tidak dihitung dalam ceklis mingguan.
                       </div>
                       {!isAllCheckedThisWeek && totalTrees > 0 && (
                         <button
@@ -2139,6 +2152,7 @@ function setupTabWorkOrderPohon() {
                         <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                           {areaOrders.map((o) => {
                             const isCheckedToday = o.lastCheckedDate === today;
+                            const underTreatment = isTreeUnderTreatment(o);
                             return (
                               <div
                                 key={o.id}
@@ -2151,22 +2165,26 @@ function setupTabWorkOrderPohon() {
                                   <div className="flex items-center gap-1">
                                     <span
                                       className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md ${
-                                        o.checkStatusToday === 'Sudah Dicek Aman'
+                                        underTreatment
+                                          ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                          : o.checkStatusToday === 'Sudah Dicek Aman'
                                           ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                          : o.checkStatusToday === 'Perlu Penanganan'
-                                          ? 'bg-rose-100 text-rose-800 border border-rose-200'
                                           : 'bg-amber-100 text-amber-800 border border-amber-200'
                                       }`}
                                     >
-                                      {isCheckedToday ? (o.checkStatusToday || 'Sudah Dicek') : 'Belum Dicek Hari Ini'}
+                                      {underTreatment
+                                        ? getTreeHandlingStatusLabel(o)
+                                        : isCheckedToday
+                                        ? (o.checkStatusToday || 'Sudah Dicek')
+                                        : 'Belum Dicek Hari Ini'}
                                     </span>
                                     <button
                                       type="button"
-                                      onClick={() => openInspectionModal(o)}
+                                      onClick={() => (underTreatment ? openTreatmentModal(o) : openInspectionModal(o))}
                                       className="px-1.5 py-0.5 rounded bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 font-extrabold text-[9px] cursor-pointer"
-                                      title="Input / Update Pengecekan Hari Ini"
+                                      title={underTreatment ? 'Update Progres Penanganan' : 'Input / Update Pengecekan Hari Ini'}
                                     >
-                                      Cek
+                                      {underTreatment ? 'Update' : 'Cek'}
                                     </button>
                                   </div>
                                 </div>
@@ -2290,10 +2308,10 @@ function setupTabWorkOrderPohon() {
                             ? 'bg-emerald-100 text-emerald-800'
                             : order.status === 'Sedang Dikerjakan'
                             ? 'bg-blue-100 text-blue-800'
-                            : 'bg-amber-100 text-amber-800'
+                            : 'bg-amber-100 text-amber-900 border border-amber-300'
                         }`}
                       >
-                        {order.status}
+                        {isTreeUnderTreatment(order) ? getTreeHandlingStatusLabel(order) : order.status}
                       </span>
                     </div>
                   </div>
@@ -2323,33 +2341,33 @@ function setupTabWorkOrderPohon() {
                     </div>
 
                     {/* Status Penanganan */}
-                    <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200">
-                      <span className="text-slate-500 font-semibold">Status Penanganan:</span>
+                    <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 gap-2">
+                      <span className="text-slate-500 font-semibold shrink-0">Status Penanganan:</span>
                       <span
-                        className={`px-2 py-0.5 rounded-md font-extrabold text-[10px] flex items-center gap-1 ${
+                        className={`px-2 py-0.5 rounded-md font-extrabold text-[10px] flex items-center gap-1 text-right ${
                           order.treatmentStatus === 'Sudah Ditangani' || order.status === 'Selesai'
                             ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                             : order.treatmentStatus === 'Sedang Ditangani' || order.status === 'Sedang Dikerjakan'
                             ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                            : order.treatmentStatus === 'Belum Ditangani' || order.status === 'Perlu Penanganan'
-                            ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                            : isTreeUnderTreatment(order)
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
                             : 'bg-slate-100 text-slate-700 border border-slate-200'
                         }`}
                       >
                         {order.treatmentStatus === 'Sudah Ditangani' || order.status === 'Selesai' ? (
                           <>
-                            <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                            <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
                             <span>Sudah Ditangani</span>
                           </>
                         ) : order.treatmentStatus === 'Sedang Ditangani' || order.status === 'Sedang Dikerjakan' ? (
                           <>
-                            <Wrench className="w-3 h-3 text-blue-600" />
-                            <span>Sedang Ditangani</span>
+                            <Wrench className="w-3 h-3 text-blue-600 shrink-0" />
+                            <span>{getTreeHandlingStatusLabel(order)}</span>
                           </>
-                        ) : order.treatmentStatus === 'Belum Ditangani' || order.status === 'Perlu Penanganan' ? (
+                        ) : isTreeUnderTreatment(order) ? (
                           <>
-                            <AlertTriangle className="w-3 h-3 text-rose-600" />
-                            <span>Belum Ditangani</span>
+                            <AlertTriangle className="w-3 h-3 text-amber-700 shrink-0" />
+                            <span>{getTreeHandlingStatusLabel(order)}</span>
                           </>
                         ) : (
                           <span>Tidak Perlu Penanganan</span>
@@ -2510,19 +2528,27 @@ function setupTabWorkOrderPohon() {
                     const weeklyStatus = getTreeWeeklyCheckStatus(order);
                     return (
                       <div className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${
-                        weeklyStatus.isCheckedThisWeek
+                        weeklyStatus.isUnderTreatment
+                          ? 'bg-amber-50/80 border-amber-300'
+                          : weeklyStatus.isCheckedThisWeek
                           ? 'bg-emerald-50/70 border-emerald-300'
-                          : order.checkStatusToday === 'Perlu Penanganan'
-                          ? 'bg-rose-50/70 border-rose-300'
                           : 'bg-amber-50/70 border-amber-300'
                       }`}>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="text-[10px] font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1">
-                            <CheckCircle2 className={`w-3.5 h-3.5 ${weeklyStatus.isCheckedThisWeek ? 'text-emerald-600' : 'text-amber-600'}`} />
-                            <span>Pengecekan Mingguan:</span>
+                            {weeklyStatus.isUnderTreatment ? (
+                              <Wrench className="w-3.5 h-3.5 text-amber-700" />
+                            ) : (
+                              <CheckCircle2 className={`w-3.5 h-3.5 ${weeklyStatus.isCheckedThisWeek ? 'text-emerald-600' : 'text-amber-600'}`} />
+                            )}
+                            <span>{weeklyStatus.isUnderTreatment ? 'Antrean Penanganan:' : 'Pengecekan Mingguan:'}</span>
                           </span>
                           <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${weeklyStatus.badgeClass}`}>
-                            {weeklyStatus.isCheckedThisWeek ? '✅ Ceklis Aman' : weeklyStatus.statusText}
+                            {weeklyStatus.isUnderTreatment
+                              ? weeklyStatus.statusText
+                              : weeklyStatus.isCheckedThisWeek
+                              ? '✅ Ceklis Aman'
+                              : weeklyStatus.statusText}
                           </span>
                         </div>
 
@@ -2533,7 +2559,14 @@ function setupTabWorkOrderPohon() {
                           </span>
                         </div>
 
-                        {weeklyStatus.isCheckedThisWeek ? (
+                        {weeklyStatus.isUnderTreatment ? (
+                          <div className="text-[10px] font-bold text-amber-900 bg-amber-100/90 px-2 py-1.5 rounded-lg border border-amber-300 flex items-center gap-1.5">
+                            <Wrench className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                            <span>
+                              Masuk daftar <strong>{weeklyStatus.statusText}</strong> (tidak masuk checklist laporan mingguan).
+                            </span>
+                          </div>
+                        ) : weeklyStatus.isCheckedThisWeek ? (
                           <div className="text-[10px] font-medium text-emerald-900 bg-emerald-100/70 px-2 py-1 rounded-lg border border-emerald-200 flex items-center justify-between">
                             <span>Status Pengecekan:</span>
                             <strong className="text-emerald-950 font-bold">Aman Minggu Ini (Reset Tiap Senin)</strong>
@@ -2559,11 +2592,24 @@ function setupTabWorkOrderPohon() {
 
                         <button
                           type="button"
-                          onClick={() => openInspectionModal(order)}
-                          className="w-full mt-1 py-1.5 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] transition cursor-pointer flex items-center justify-center gap-1.5 shadow-xs"
+                          onClick={() => (weeklyStatus.isUnderTreatment ? openTreatmentModal(order) : openInspectionModal(order))}
+                          className={`w-full mt-1 py-1.5 px-2 rounded-lg text-white font-bold text-[11px] transition cursor-pointer flex items-center justify-center gap-1.5 shadow-xs ${
+                            weeklyStatus.isUnderTreatment
+                              ? 'bg-amber-600 hover:bg-amber-700'
+                              : 'bg-emerald-700 hover:bg-emerald-800'
+                          }`}
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Input / Update Pemeriksaan Pohon</span>
+                          {weeklyStatus.isUnderTreatment ? (
+                            <>
+                              <Wrench className="w-3.5 h-3.5" />
+                              <span>Update Penanganan ({isVendor ? 'Vendor' : 'Tim PLH'})</span>
+                            </>
+                          ) : (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Input / Update Pemeriksaan Pohon</span>
+                            </>
+                          )}
                         </button>
                       </div>
                     );
